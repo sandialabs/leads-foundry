@@ -16,7 +16,11 @@ _EXP1 = os.path.join(os.path.dirname(__file__), "../scripts/demo/exp1")
 
 
 # ---------------------------------------------------------------------------
-# Fake data
+# Fake data and Lightning dataset
+#
+# Mimics ACDataModule and the WDS in it; we cannot test the real data
+# unless we also push a sample up to Gitlab, but those are usually huge
+#
 # ---------------------------------------------------------------------------
 
 
@@ -58,7 +62,13 @@ class FakeACDataModule(LightningDataModule):
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# CLI Helpers
+#
+# The issue with using CLI is that there's a lot of implicit computation/helpers
+# under the rug. The following helps us
+# Honestly though, I (Marshall), don't understand this part and is using
+# AI to generate most of this test. But I believe it's based on
+# https://github.com/Lightning-AI/pytorch-lightning/blob/2844e9e2461e9f48a9b18759a58bbdc2ac4b5284/tests/tests_pytorch/test_cli.py
 # ---------------------------------------------------------------------------
 
 
@@ -117,13 +127,44 @@ def _attach_optimizers(model, optimizer_cfg, scheduler_cfg=None):
     model.configure_optimizers = types.MethodType(configure_optimizers, model)
 
 
+def _make_tiny(cfg: dict) -> dict:
+    """Shrink backbone and heads to minimal size for fast CPU smoke tests."""
+    backbone = cfg["model"]["init_args"]["backbone"]["init_args"]
+    backbone["embed_dim"] = 64
+    backbone["depth"] = 2
+    backbone["num_heads"] = 4
+
+    # MAETask: taskhead is a list
+    for head in (
+        cfg["model"]["init_args"].get("taskhead", [])
+        if isinstance(cfg["model"]["init_args"].get("taskhead"), list)
+        else []
+    ):
+        args = head.get("init_args", {})
+        if "embed_dim" in args:
+            args["embed_dim"] = 64
+        if "decoder_dim" in args:
+            args["decoder_dim"] = 64
+
+    # ACFinetune: taskhead is a single dict
+    th = cfg["model"]["init_args"].get("taskhead")
+    if isinstance(th, dict):
+        args = th.get("init_args", {})
+        if "num_features" in args:
+            args["num_features"] = 64
+        if "decoder_channels" in args:
+            args["decoder_channels"] = [32, 16, 8]
+
+    return cfg
+
+
 def _smoke_trainer():
     return Trainer(
-        fast_dev_run=True,
-        accelerator="cpu",
-        logger=False,
-        enable_checkpointing=False,
-        callbacks=[],
+        fast_dev_run=True,  # This is the key; only does 1 batch and for debugging purposes
+        accelerator="cpu",  # TODO: do our gitlab have GPUs on it? it's really slow
+        logger=False,  # Don't do Mlflow and other logging
+        enable_checkpointing=False,  # No need to save checkpoints
+        callbacks=[],  # Does not check plotting
     )
 
 
@@ -133,14 +174,14 @@ def _smoke_trainer():
 
 
 def test_mae_pretrain_one_batch():
-    cfg = _load_yaml("allen_cahn.yaml")
+    cfg = _make_tiny(_load_yaml("allen_cahn.yaml"))
     model = _instantiate(cfg["model"])
     _attach_optimizers(model, cfg["optimizer"], cfg.get("lr_scheduler"))
     _smoke_trainer().fit(model, datamodule=FakeACDataModule())
 
 
 def test_mae_finetune_one_batch():
-    cfg = _load_yaml("allen_cahn_finetune.yaml")
+    cfg = _make_tiny(_load_yaml("allen_cahn_finetune.yaml"))
     model = _instantiate(cfg["model"])
     _attach_optimizers(model, cfg["optimizer"], cfg.get("lr_scheduler"))
     _smoke_trainer().fit(model, datamodule=FakeACDataModule())
