@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conv-delta AR head — change review</title>
+<style>
+  :root {
+    --ink: #1e293b; --muted: #64748b; --line: #cbd5e1;
+    --box: #f1f5f9; --box-line: #94a3b8;
+    --new: #ecfdf5; --new-line: #10b981; --new-ink: #047857;
+    --old: #fef2f2; --old-line: #ef4444; --old-ink: #b91c1c;
+    --accent: #2563eb; --bg: #ffffff; --code: #f8fafc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto; padding: 2.5rem 1.5rem 5rem; max-width: 1080px;
+    font: 16px/1.6 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--ink); background: var(--bg);
+  }
+  h1 { font-size: 1.7rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 .75rem; border-bottom: 2px solid var(--line); padding-bottom: .3rem; }
+  h3 { font-size: 1.02rem; margin: 1.5rem 0 .5rem; }
+  .sub { color: var(--muted); margin: 0 0 1.5rem; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; }
+  code { background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: .08em .35em; }
+  .tldr { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 1rem 1.25rem; }
+  .tldr b { color: var(--accent); }
+
+  /* ---- flow diagrams ---- */
+  .flow-wrap { overflow-x: auto; padding: .75rem 0; }
+  .flow { display: flex; align-items: center; gap: .4rem; width: max-content; }
+  .node {
+    background: var(--box); border: 1.5px solid var(--box-line); border-radius: 8px;
+    padding: .45rem .7rem; text-align: center; min-width: 92px; max-width: 175px;
+  }
+  .node .t { font-weight: 600; font-size: .82rem; line-height: 1.25; }
+  .node .s { color: var(--muted); font-size: .72rem; line-height: 1.3; margin-top: .15rem;
+             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .node.new  { background: var(--new); border-color: var(--new-line); }
+  .node.new .t { color: var(--new-ink); }
+  .node.old  { background: var(--old); border-color: var(--old-line); }
+  .node.old .t { color: var(--old-ink); }
+  .node.io   { background: #fff; border-style: dashed; }
+  .arr { color: var(--muted); font-size: 1.15rem; flex: none; }
+  .lane-label { font-size: .8rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+                margin: 1.1rem 0 .25rem; }
+  .lane-label.bad  { color: var(--old-ink); }
+  .lane-label.good { color: var(--new-ink); }
+  .note { font-size: .85rem; color: var(--muted); margin: .3rem 0 0; }
+  .note.bad  { color: var(--old-ink); }
+  .note.good { color: var(--new-ink); }
+
+  table { border-collapse: collapse; margin: .75rem 0; font-size: .92rem; }
+  th, td { border: 1px solid var(--line); padding: .4rem .7rem; text-align: left; }
+  th { background: var(--code); font-size: .85rem; }
+  td.num { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .85rem; }
+  .good-cell { color: var(--new-ink); font-weight: 600; }
+  .bad-cell  { color: var(--old-ink); font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+
+  .svgbox { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin: .75rem 0; }
+  figcaption { font-size: .85rem; color: var(--muted); margin-top: .5rem; }
+  figure { margin: 1rem 0; }
+  ul { padding-left: 1.3rem; }
+  li { margin: .25rem 0; }
+  .file { background: var(--code); border-left: 3px solid var(--accent); padding: .5rem .9rem;
+          margin: .4rem 0; border-radius: 0 6px 6px 0; font-size: .9rem; }
+</style>
+</head>
+<body>
+
+<h1>Conv decoder + delta prediction for the shear_flow AR model</h1>
+<p class="sub">Change review — 2026-07-15 · run <code>finetune_convdelta</code> · branch <code>temporal</code></p>
+
+<div class="tldr">
+  <b>TL;DR:</b> Autoregressive rollouts developed a blocky 16×16 grid that amplified until the
+  prediction fell apart. Cause: the AR head decoded each 16×16 patch <i>independently</i> from one
+  token (linear unpatchify), and the AR feedback loop amplified the patch-seam errors in place.
+  Fix: (1) a convolutional decoder head whose every stage has <b>kernel divisible by stride</b>
+  (no checkerboard) plus a <b>3×3 circular mixing conv</b> that couples neighboring patches, and
+  (2) <b>delta prediction</b> — the head outputs the <i>change</i> <code>Δu</code>, added to the last frame,
+  so zero output = persistence and error amplitude scales with the (6–50× smaller) delta.
+</div>
+
+<h2>1 · What changed in the network</h2>
+
+<p>The encoder trunk is untouched (pretrained VideoMAE ViT-S loads exactly as before). Only the
+task head after the transformer changed.</p>
+
+<h3>Shared encoder trunk (unchanged)</h3>
+<div class="flow-wrap"><div class="flow">
+  <div class="node io"><div class="t">context clip</div><div class="s">4 ch × 8 t × 256 × 512</div></div>
+  <div class="arr">→</div>
+  <div class="node"><div class="t">z-score normalize</div><div class="s">static per-channel</div></div>
+  <div class="arr">→</div>
+  <div class="node"><div class="t">patch jitter</div><div class="s">random periodic roll<br>±7 px (train + rollout)</div></div>
+  <div class="arr">→</div>
+  <div class="node"><div class="t">tubelet embed</div><div class="s">Conv3d k=s=(1,16,16)</div></div>
+  <div class="arr">→</div>
+  <div class="node"><div class="t">+ pos embed<br>+ physics token</div><div class="s">(Re, Sc) → 1 token</div></div>
+  <div class="arr">→</div>
+  <div class="node"><div class="t">ViT-S × 12 blocks</div><div class="s">4096 tokens, d = 384</div></div>
+  <div class="arr">→</div>
+  <div class="node io"><div class="t">last temporal slice</div><div class="s">512 tokens (16 × 32), d = 384</div></div>
+</div></div>
+
+<div class="lane-label bad">Before — VideoARHead (linear unpatchify)</div>
+<div class="flow-wrap"><div class="flow">
+  <div class="node io"><div class="t">tokens</div><div class="s">(512, 384)</div></div>
+  <div class="arr">→</div>
+  <div class="node old"><div class="t">MLP per token</div><div class="s">Linear 384→768<br>GELU · Linear →1024</div></div>
+  <div class="arr">→</div>
+  <div class="node old"><div class="t">un-patchify</div><div class="s">1024 = 4 ch · 16 · 16<br>reshape to blocks</div></div>
+  <div class="arr">→</div>
+  <div class="node io"><div class="t">full next frame</div><div class="s">4 × 256 × 512</div></div>
+</div></div>
+<p class="note bad">✗ Each 16×16 block is a function of exactly one token → adjacent blocks can
+disagree at every seam. ✗ The head must reproduce the <i>entire field</i> from scratch — the
+~95% of the frame that barely changes is re-synthesized (and re-corrupted) every step.</p>
+
+<div class="lane-label good">After — VideoARConvHead (conv decoder + delta)</div>
+<div class="flow-wrap"><div class="flow">
+  <div class="node io"><div class="t">tokens</div><div class="s">(512, 384)</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">reshape to map</div><div class="s">384 × 16 × 32</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">ConvT ×4</div><div class="s">384→192, k=4 s=4<br>GN(16) + GELU</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">ConvT ×2</div><div class="s">192→96, k=2 s=2<br>GN(16) + GELU</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">ConvT ×2</div><div class="s">96→48, k=2 s=2<br>GELU</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">mixing conv</div><div class="s">48→4, 3×3 s=1<br>circular pad · zero-init</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">× delta_std</div><div class="s">per-channel RMS(Δu)</div></div>
+  <div class="arr">→</div>
+  <div class="node new"><div class="t">⊕ last frame</div><div class="s">residual add</div></div>
+  <div class="arr">→</div>
+  <div class="node io"><div class="t">full next frame</div><div class="s">4 × 256 × 512</div></div>
+</div></div>
+<p class="note good">✓ Every strided stage has kernel = stride → no uneven-overlap checkerboard.
+✓ The 3×3 stride-1 conv is the only stage that crosses patch boundaries — it stitches the seams
+(circular padding matches the periodic domain). ✓ Zero-initialized mixing conv → the network
+starts <i>exactly</i> at persistence (pred = last frame). ✓ 1.5M params (vs 1.1M for the MLP head).</p>
+
+<h2>2 · Why kernel/stride parameters decide the checkerboard</h2>
+
+<p>From the distill.pub deconvolution-checkerboard analysis: a transposed conv output pixel
+receives one contribution per valid (input pixel, kernel tap) pair. If <code>kernel&nbsp;%&nbsp;stride&nbsp;≠&nbsp;0</code>
+the contribution count alternates pixel-to-pixel — a built-in checkerboard even with random
+weights. Contribution counts per output pixel (1-D, stride 2):</p>
+
+<figure>
+<div class="svgbox">
+<svg viewBox="0 0 900 260" width="900" height="260" role="img" aria-label="Contribution counts for three kernel/stride choices">
+  <style>
+    .cell { stroke: #64748b; stroke-width: 1; }
+    .cnt  { font: 700 14px ui-monospace, Menlo, monospace; text-anchor: middle; fill: #1e293b; }
+    .lbl  { font: 600 14px -apple-system, sans-serif; fill: #1e293b; }
+    .tag  { font: 12px -apple-system, sans-serif; }
+  </style>
+  <!-- k=3 s=2 : counts 2,1,2,1 -->
+  <text class="lbl" x="20" y="30">k = 3, s = 2&#160;&#160;(kernel % stride ≠ 0)</text>
+  <text class="tag" x="620" y="30" fill="#b91c1c" font-weight="700">✗ uneven → checkerboard</text>
+  <g transform="translate(20,42)">
+    <rect class="cell" x="0"   y="0" width="40" height="34" fill="#fca5a5"/><text class="cnt" x="20"  y="22">2</text>
+    <rect class="cell" x="40"  y="0" width="40" height="34" fill="#fee2e2"/><text class="cnt" x="60"  y="22">1</text>
+    <rect class="cell" x="80"  y="0" width="40" height="34" fill="#fca5a5"/><text class="cnt" x="100" y="22">2</text>
+    <rect class="cell" x="120" y="0" width="40" height="34" fill="#fee2e2"/><text class="cnt" x="140" y="22">1</text>
+    <rect class="cell" x="160" y="0" width="40" height="34" fill="#fca5a5"/><text class="cnt" x="180" y="22">2</text>
+    <rect class="cell" x="200" y="0" width="40" height="34" fill="#fee2e2"/><text class="cnt" x="220" y="22">1</text>
+    <rect class="cell" x="240" y="0" width="40" height="34" fill="#fca5a5"/><text class="cnt" x="260" y="22">2</text>
+    <rect class="cell" x="280" y="0" width="40" height="34" fill="#fee2e2"/><text class="cnt" x="300" y="22">1</text>
+    <rect class="cell" x="320" y="0" width="40" height="34" fill="#fca5a5"/><text class="cnt" x="340" y="22">2</text>
+    <rect class="cell" x="360" y="0" width="40" height="34" fill="#fee2e2"/><text class="cnt" x="380" y="22">1</text>
+    <rect class="cell" x="400" y="0" width="40" height="34" fill="#fca5a5"/><text class="cnt" x="420" y="22">2</text>
+    <rect class="cell" x="440" y="0" width="40" height="34" fill="#fee2e2"/><text class="cnt" x="460" y="22">1</text>
+  </g>
+
+  <!-- k=4 s=2 : uniform 2, overlapping -->
+  <text class="lbl" x="20" y="118">k = 4, s = 2&#160;&#160;(kernel % stride = 0, overlapping)</text>
+  <text class="tag" x="620" y="118" fill="#047857" font-weight="700">✓ uniform + cross-talk</text>
+  <g transform="translate(20,130)">
+    <rect class="cell" x="0"   y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="20"  y="22">2</text>
+    <rect class="cell" x="40"  y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="60"  y="22">2</text>
+    <rect class="cell" x="80"  y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="100" y="22">2</text>
+    <rect class="cell" x="120" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="140" y="22">2</text>
+    <rect class="cell" x="160" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="180" y="22">2</text>
+    <rect class="cell" x="200" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="220" y="22">2</text>
+    <rect class="cell" x="240" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="260" y="22">2</text>
+    <rect class="cell" x="280" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="300" y="22">2</text>
+    <rect class="cell" x="320" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="340" y="22">2</text>
+    <rect class="cell" x="360" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="380" y="22">2</text>
+    <rect class="cell" x="400" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="420" y="22">2</text>
+    <rect class="cell" x="440" y="0" width="40" height="34" fill="#a7f3d0"/><text class="cnt" x="460" y="22">2</text>
+  </g>
+
+  <!-- k=s : uniform 1, independent blocks -->
+  <text class="lbl" x="20" y="206">k = s&#160;&#160;(what we use in each stage; blocks independent → needs the mixing conv)</text>
+  <g transform="translate(20,218)">
+    <rect class="cell" x="0"   y="0" width="40" height="34" fill="#dbeafe"/><text class="cnt" x="20"  y="22">1</text>
+    <rect class="cell" x="40"  y="0" width="40" height="34" fill="#dbeafe"/><text class="cnt" x="60"  y="22">1</text>
+    <rect class="cell" x="80"  y="0" width="40" height="34" fill="#bfdbfe"/><text class="cnt" x="100" y="22">1</text>
+    <rect class="cell" x="120" y="0" width="40" height="34" fill="#bfdbfe"/><text class="cnt" x="140" y="22">1</text>
+    <rect class="cell" x="160" y="0" width="40" height="34" fill="#dbeafe"/><text class="cnt" x="180" y="22">1</text>
+    <rect class="cell" x="200" y="0" width="40" height="34" fill="#dbeafe"/><text class="cnt" x="220" y="22">1</text>
+    <rect class="cell" x="240" y="0" width="40" height="34" fill="#bfdbfe"/><text class="cnt" x="260" y="22">1</text>
+    <rect class="cell" x="280" y="0" width="40" height="34" fill="#bfdbfe"/><text class="cnt" x="300" y="22">1</text>
+    <rect class="cell" x="320" y="0" width="40" height="34" fill="#dbeafe"/><text class="cnt" x="340" y="22">1</text>
+    <rect class="cell" x="360" y="0" width="40" height="34" fill="#dbeafe"/><text class="cnt" x="380" y="22">1</text>
+    <rect class="cell" x="400" y="0" width="40" height="34" fill="#bfdbfe"/><text class="cnt" x="420" y="22">1</text>
+    <rect class="cell" x="440" y="0" width="40" height="34" fill="#bfdbfe"/><text class="cnt" x="460" y="22">1</text>
+  </g>
+</svg>
+</div>
+<figcaption>Contribution count per output pixel for a 1-D transposed conv with stride 2.
+Alternating shades in the bottom row mark which input pixel feeds each output — with k = s the
+counts are uniform but blocks never communicate, which is why the head ends with a stride-1
+3×3 conv. A third artifact source — spectral aliasing from <i>any</i> strided stage — cannot be
+removed by parameter choice at all; that is what the patch jitter cancels (in expectation),
+so jitter stays on in training and rollout.</figcaption>
+</figure>
+
+<h2>3 · Why delta prediction</h2>
+
+<p>The head now predicts <code>u<sub>t+1</sub> = u<sub>t</sub> + delta_std · f(tokens)</code>
+instead of <code>u<sub>t+1</sub> = f(tokens)</code>. Measured per-channel RMS of the one-step
+change, in z-scored units (2 trajectories × 28 train files):</p>
+
+<div class="table-wrap">
+<table>
+  <tr><th>channel</th><th>pressure</th><th>tracer</th><th>vx</th><th>vy</th></tr>
+  <tr><td>RMS(Δu) / std(u)</td><td class="num">0.048</td><td class="num">0.165</td><td class="num">0.020</td><td class="num">0.079</td></tr>
+  <tr><td>field is … × larger than its one-step change</td><td class="num">21×</td><td class="num">6×</td><td class="num">50×</td><td class="num">13×</td></tr>
+</table>
+</div>
+
+<ul>
+  <li><b>Artifacts shrink with the output.</b> Seam/alias errors are proportional to what the head
+      emits; emitting the small delta instead of the whole field scales them down 6–50×.</li>
+  <li><b>Graceful failure.</b> "Output 0" degrades to persistence, not a corrupted frame.</li>
+  <li><b>Strong start.</b> With the zero-init mixing conv the run <i>begins</i> at persistence:
+      val rel-L2 ≈ 0.074 at step 0, 0.044 by step 1k (the linear head needed most of training to
+      pass persistence at all). Same loss on the same quantity, so end-of-run numbers are
+      comparable — but early numbers reflect the head start, not extra skill.</li>
+  <li>This is the recipe every strong PDE model shares (Walrus, MPP, Stachenfeld et&nbsp;al.);
+      Walrus additionally motivates RMS-based delta scaling as an anti-drift measure.</li>
+</ul>
+
+<h2>4 · Evidence that motivated the change</h2>
+
+<h3>Rollout patch-grid amplification (linear head, finetune_cosine)</h3>
+<p>Grid ratio = mean |pixel-diff| across 16-px patch boundaries ÷ interior (ground truth ≈ 1.03):</p>
+<div class="table-wrap">
+<table>
+  <tr><th>rollout step</th><th>1</th><th>3</th><th>5</th><th>10</th><th>20</th><th>40</th></tr>
+  <tr><td>deterministic rollout</td><td class="num">1.25</td><td class="num">1.75</td><td class="num">2.61</td>
+      <td class="num bad-cell">5.65</td><td class="num bad-cell">11.4</td><td class="num bad-cell">18.7</td></tr>
+  <tr><td>+ jitter at rollout</td><td class="num good-cell">1.02</td><td class="num good-cell">1.01</td>
+      <td class="num good-cell">1.02</td><td class="num good-cell">0.93</td><td class="num good-cell">0.78</td><td class="num good-cell">0.72</td></tr>
+</table>
+</div>
+<p class="note">The artifact is <i>seeded</i> at step 1 (1.25 vs 1.03) and amplified ~15× by the AR
+feedback loop because the seams sit on the same pixels every step. Jitter removes the grid but not
+long-horizon error growth — hence the head + delta change.</p>
+
+<h3>Where this sits vs the literature (VRMSE; 1.0 = predicting the spatial mean)</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>model</th><th>steps 6–12</th><th>steps 13–30</th><th>notes</th></tr>
+  <tr><td>The Well FNO / TFNO / U-Net</td><td class="num bad-cell">&gt;10</td><td class="num bad-cell">&gt;10</td><td>published baselines</td></tr>
+  <tr><td>The Well CNextU-Net (best baseline)</td><td class="num">2.33</td><td class="num bad-cell">&gt;10</td><td>published</td></tr>
+  <tr><td><b>ours, linear head</b> (finetune_cosine)</td><td class="num">0.21</td><td class="num">1.30</td><td>median over 56 rollouts, jittered</td></tr>
+  <tr><td>Walrus foundation model</td><td class="num good-cell">~0.015 <span style="color:var(--muted)">(T1–20)</span></td><td class="num good-cell">0.081 <span style="color:var(--muted)">(T21–60)</span></td><td>the headroom target</td></tr>
+</table>
+</div>
+<p class="note">shear_flow is one of The Well's hardest datasets — every published baseline
+diverges by steps 13–30, and pointwise tracking of a chaotic flow is horizon-limited for any
+model. Success = pushing the VRMSE-crosses-1.0 horizon out and staying physically plausible.</p>
+
+<h2>5 · Metrics: definitions, and why they're comparable across heads</h2>
+
+<h3>Training loss — relative L2 (<code>rel_l2</code>)</h3>
+<p>Per sample, over the <b>full 4-channel frame</b> in z-scored (normalized) space, averaged over the batch:</p>
+<p style="text-align:center; font-size:1.05rem;">
+  <code>loss = ‖ û<sub>t+1</sub> − u<sub>t+1</sub> ‖<sub>2</sub> / ‖ u<sub>t+1</sub> ‖<sub>2</sub></code>
+</p>
+<ul>
+  <li><b>Why it's the same scale for both heads:</b> the delta only exists <i>inside</i>
+      <code>VideoARConvHead</code> — its forward already returns the reconstructed full frame
+      <code>u<sub>t</sub> + delta_std·f(tokens)</code>, and the loss compares that full frame to the
+      true full frame. Both runs minimize the identical quantity ‖û − u‖/‖u‖, so
+      <code>val_loss</code> numbers are directly comparable across
+      <code>finetune_cosine</code> (linear) and <code>finetune_convdelta</code>. It would <i>not</i>
+      be comparable if the loss were ‖Δ̂ − Δ‖/‖Δ‖ — dividing by the much smaller delta norm —
+      which is deliberately not what's implemented.</li>
+  <li><b>The caveat that remains:</b> the delta head starts at the persistence score
+      (‖u<sub>t</sub> − u<sub>t+1</sub>‖/‖u<sub>t+1</sub>‖ ≈ <b>0.074</b>) for free, while the linear head
+      started near 1.0 and had to first learn to copy the input. So <i>early</i>-training numbers
+      flatter the delta head; <i>end-of-training</i> numbers are a fair A/B. Skill ≙ gap below 0.074.</li>
+  <li>One norm over all 4 channels jointly → channels with larger normalized amplitude
+      (tracer) dominate; that's a known bias of this loss and one reason VRMSE is also tracked.</li>
+</ul>
+
+<h3>VRMSE — variance-scaled RMSE (The Well's metric)</h3>
+<p>Per sample and <b>per channel</b>, with spatial mean/variance taken over the H×W grid, then
+averaged over channels (and, for rollouts, over the steps in a window):</p>
+<p style="text-align:center; font-size:1.05rem;">
+  <code>VRMSE = √( mean<sub>x,y</sub>[(û − u)²] / Var<sub>x,y</sub>[u] )</code>
+</p>
+<ul>
+  <li><b>Interpretation:</b> VRMSE = 1.0 means the prediction is exactly as good as outputting the
+      field's spatial mean everywhere — the "worse than useless" line. The Well's rollout tables
+      use windows 6–12 and 13–30, which our <code>rollout_vrmse/*</code> metrics replicate, so the
+      logged values line up with the published baseline table in §4.</li>
+  <li><b>Normalization-invariant:</b> under the static per-channel z-score
+      (x−μ)/σ, the numerator and denominator both scale by 1/σ² and the mean shift cancels — so
+      VRMSE computed in normalized space (as in <code>train_vrmse</code>/<code>val_vrmse</code>)
+      equals VRMSE in physical space (as in the rollout callback and The Well's tables).</li>
+  <li><b>Head-independent scale:</b> like the loss, it's computed on reconstructed full frames, so
+      it's comparable across both heads — and across papers.</li>
+  <li><b>Why single-step VRMSE is spiky:</b> the per-channel variance in the denominator makes it
+      heavy-tailed — a window where one channel (often pressure) is nearly spatially uniform has
+      tiny Var[u], and even a small absolute error blows the ratio up (we see step-to-step values
+      from 0.03 to 3+). The val windows are also re-sampled randomly each epoch. Watch the trend /
+      medians, not individual points. The rollout metric avoids the sampling noise by always using
+      the same fixed initial conditions and jitter seed.</li>
+  <li><b>rel_l2 vs VRMSE:</b> same numerator, different denominator and aggregation —
+      rel_l2 divides by the field's total norm (one number across all channels jointly, mean-inclusive),
+      VRMSE divides by per-channel spatial <i>variance</i> (mean-subtracted, channels averaged after).
+      VRMSE is the harsher, more physics-honest one: predicting a constant field scores 1.0 on VRMSE
+      but can score well below 1 on rel_l2 when the mean carries most of the norm.</li>
+</ul>
+
+<h2>6 · How to monitor the run</h2>
+<ul>
+  <li>MLflow run <code>finetune_convdelta</code> (experiment <code>shear_flow_ar</code>, <code>./mlruns</code>).</li>
+  <li><code>rollout_vrmse/steps_1_5</code>, <code>…_6_12</code>, <code>…_13_30</code> — 30-step
+      autoregressive rollout from 4 fixed valid-split initial conditions, every 5k steps
+      (new <code>VideoARRolloutVRMSE</code> callback). <b>This is the metric that matters.</b>
+      Reference: persistence scores 0.34 / 0.98 on windows 1–5 / 6–12; linear head ended near
+      0.21 / 1.3 (6–12 / 13–30).</li>
+  <li><code>train_vrmse</code>, <code>val_vrmse</code> — single-step VRMSE (noisy per-step; watch the trend).</li>
+  <li><code>val_loss</code> — rel-L2 on the full frame; comparable to previous runs
+      (finetune_cosine final: 0.038). Persistence baseline: 0.074.</li>
+  <li>After training: set <code>HEAD_TYPE = "conv_delta"</code> and
+      <code>FINETUNE_RUN = "finetune_convdelta"</code> in <code>rollout.ipynb</code>.</li>
+</ul>
+
+<h2>7 · Files changed</h2>
+<div class="file"><code>src/leads_foundry/tasks/video_ar.py</code> — new <code>VideoARConvHead</code>
+(+ shared loss base class); <code>_step</code> routes the last context frame to heads; single-step
+VRMSE logged from train/val steps.</div>
+<div class="file"><code>src/leads_foundry/callbacks/video_ar_rollout.py</code> — new
+<code>VideoARRolloutVRMSE</code> callback (periodic windowed rollout VRMSE → MLflow/CSV).</div>
+<div class="file"><code>src/leads_foundry/callbacks/video_ar_plot.py</code> — visualization callback
+now mirrors the training forward path (physics token + last_frame; fixes a silent mismatch).</div>
+<div class="file"><code>scripts/demo/temporal/shear_flow_ar_finetune_convdelta.yaml</code> — new
+config: identical recipe to finetune_cosine, only the head swapped (clean A/B).</div>
+<div class="file"><code>scripts/demo/temporal/rollout.ipynb</code> — <code>HEAD_TYPE</code> switch,
+jittered rollout, last_frame passed to the head.</div>
+<div class="file"><code>scripts/demo/temporal/README.md</code> — documents the variant.</div>
+
+</body>
+</html>

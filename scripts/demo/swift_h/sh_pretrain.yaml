@@ -1,0 +1,92 @@
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: [6]
+  max_steps: 1000000
+  val_check_interval: 1000
+  check_val_every_n_epoch: null
+  log_every_n_steps: 500
+  enable_checkpointing: true
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "sh"
+        # version: "pretrain"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "sh"
+        # run_name: ${oc.env:RUN_NAME,pretrain_default}
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        # save_on_train_epoch_end: true
+        every_n_train_steps: 10000
+        save_last: true
+        # every_n_epochs: 1
+        filename: "step-{step:06d}"
+    - class_path: leads_foundry.callbacks.mae_plot.MAEVisualizationCallback
+      init_args:
+        log_every_n_steps: 2000
+        num_samples: 4
+        patch_size: 16
+    # - class_path: leads_foundry.callbacks.timing.EpochTimingCallback
+
+lr_scheduler:
+  class_path: torch.optim.lr_scheduler.LinearLR
+  init_args:
+    start_factor: 0.01
+    end_factor: 1.0
+    total_iters: 1000
+
+optimizer: # Overwrite default
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.001
+    weight_decay: 0.01
+
+model:
+  class_path: leads_foundry.tasks.mae_model.MAETask
+  init_args:
+    preprocess_first: true
+    preprocess:
+      class_path: leads_foundry.tasks.mae_model.MAEPreprocess
+      init_args:
+        patch_size: 16
+        mask_ratio: 0.50
+        normalizer:
+          class_path: leads_foundry.utils.normalizer.IQRWithRolloff
+    backbone:
+      class_path: leads_foundry.backbones.vit.ViTBackbone
+      init_args:
+        in_chans: 1
+        img_size: 128
+        patch_size: 16
+        embed_dim: 768
+        depth: 12
+        num_heads: 12
+        num_register_tokens: 8
+    taskhead:
+      - class_path: leads_foundry.tasks.mae_model.MAEHead
+        init_args:
+          patch_size: 16
+          tile_size: 128
+          embed_dim: 768 # Should match embed_dim below
+          in_chans: 1
+          decoder_depth: 1
+          decoder_dim: 512 # Something small again
+          loss_type: "l2"
+
+
+data:
+  class_path: leads_foundry.datasets.random_field_2d.RandnFieldDataModule
+  init_args:
+    lam: 5.0 
+    batch_size: 128
+    num_train_samples: 1000000
+    num_val_samples: 20000
+    closed: False
+    num_workers: 16
+
