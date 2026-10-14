@@ -29,20 +29,21 @@ class Load(Callback):
         getattr(pl_module,self.module).load_state_dict(state_dict)
 
 class LoadBackbone(Callback):
-    def __init__(self, path, reset_global_step: bool = False):
+    def __init__(self, path, strict: bool = True, reset_global_step: bool = False):
         super().__init__()
         self.path = path
+        self.strict = strict
         self.reset_global_step = reset_global_step
 
     def on_fit_start(self, trainer, pl_module):
         rank_zero_deprecation('LoadBackbone Callback will be deprecated. Switch to Load')
-        checkpoint = torch.load(self.path)
+        checkpoint = torch.load(self.path, map_location="cpu")
         state_dict = {
             k.split("backbone.")[1]: v
             for k, v in checkpoint["state_dict"].items()
             if k.startswith("backbone.")
         }
-        pl_module.backbone.load_state_dict(state_dict)
+        pl_module.backbone.load_state_dict(state_dict, strict=self.strict)
 
 class LoadModel(Callback):
     """Load FULL model weights (tokenizer + backbone + taskheads) from a checkpoint."""
@@ -55,7 +56,7 @@ class LoadModel(Callback):
 
     def on_fit_start(self, trainer, pl_module):
         print("Loading old weights")
-        checkpoint = torch.load(self.path)
+        checkpoint = torch.load(self.path, map_location="cpu")
         pl_module.load_state_dict(checkpoint["state_dict"], strict=self.strict)
         print("Success loading old weights!")
 

@@ -92,6 +92,7 @@ class BasicPlotCallback(Callback):
         if global_step % self.every_n_steps != 0:
             return
 
+        was_training = pl_module.training
         pl_module.eval()
         forcing, sol, sol_pred = self._run_inference(pl_module, batch)
         fig, rel_l2 = self._make_figure(forcing, sol, sol_pred)
@@ -104,7 +105,7 @@ class BasicPlotCallback(Callback):
         self._log_figure(
             trainer, pl_module, fig, f"prediction_plot_step_{global_step:06d}.png"
         )
-        pl_module.train()
+        pl_module.train(was_training)
 
     def on_validation_batch_end(
         self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0
@@ -112,6 +113,11 @@ class BasicPlotCallback(Callback):
         if batch_idx != 0:
             return
 
+        # Restore the mode we found the module in: during validation it is
+        # already in eval mode, and switching it to train() here left BatchNorm
+        # using batch statistics (and dropout active) for every remaining val
+        # batch, silently deflating the logged val_loss.
+        was_training = pl_module.training
         pl_module.eval()
         forcing, sol, sol_pred = self._run_inference(pl_module, batch)
         fig, rel_l2 = self._make_figure(forcing, sol, sol_pred)
@@ -123,7 +129,7 @@ class BasicPlotCallback(Callback):
                 )
 
         self._log_figure(trainer, pl_module, fig, "validation_plot.png")
-        pl_module.train()
+        pl_module.train(was_training)
 
 
 class ARPlotCallback(Callback):
@@ -140,6 +146,10 @@ class ARPlotCallback(Callback):
         if epoch % self.every_n_epochs != 0:
             return
 
+        # Restore the entry mode: Lightning only re-calls .train() at the end of
+        # a validation pass, so an unrestored eval() here would leave the model
+        # training in eval mode (dropout off, frozen BatchNorm) until then.
+        was_training = pl_module.training
         pl_module.eval()
         device = pl_module.device
 
@@ -187,3 +197,4 @@ class ARPlotCallback(Callback):
                 )
 
         buf.close()
+        pl_module.train(was_training)

@@ -13,6 +13,7 @@ dependencies = [
     "omegaconf>=2.3.0",
     "optree>=0.18.0",
     "scikit-learn>=1.8.0",
+    "sympy",
     "timm>=1.0.24",
     "torch",
     "torch-geometric>=2.7.0",

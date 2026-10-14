@@ -44,6 +44,7 @@ class MAEVisualizationCallback(Callback):
             forcing_subset = forcing[indices]
 
             # Run through model to get reconstructions
+            was_training = pl_module.training
             pl_module.eval()
             with torch.no_grad():
                 # Get preprocessing output with masking info
@@ -57,7 +58,7 @@ class MAEVisualizationCallback(Callback):
                 outputs = pl_module.taskhead[0](latents, **aux_latent)
                 predictions, targets = outputs
 
-            pl_module.train()
+            pl_module.train(was_training)
 
             assert forcing_subset.shape == preprocessed.shape, (
                 "Preprocessing should not effect shape for this simple case"
@@ -155,7 +156,10 @@ class MAEVisualizationCallback(Callback):
 
         # Set masked patches to mean value
         mask_value = image.mean()
-        for idx in idx_decode.cpu().numpy():
+        visible = set(idx_encode.cpu().numpy().tolist())
+        for idx in range(patches_per_side**2):
+            if idx in visible:
+                continue
             row = idx // patches_per_side
             col = idx % patches_per_side
             masked[
