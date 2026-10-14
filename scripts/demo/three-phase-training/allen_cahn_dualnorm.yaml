@@ -1,0 +1,100 @@
+seed_everything: 42
+
+# Phase 3 with the dual-norm residual head ("Head A"): same recipe as
+# allen_cahn_physics.yaml, but the physics loss is ||-lap u + u^3 - f||^2 in the
+# discrete H^{-s} norm (DST-weighted residual) instead of the Deep Ritz energy.
+
+trainer:
+  accelerator: gpu
+  devices: [6, 7]
+  strategy: ddp_find_unused_parameters_true
+  max_steps: 25000
+  val_check_interval: 500
+  check_val_every_n_epoch: null
+  log_every_n_steps: 200
+  enable_checkpointing: true
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "allen_cahn_dualnorm"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "allen_cahn_dualnorm"
+  callbacks:
+    - class_path: leads_foundry.callbacks.plot_callbacks.BasicPlotCallback
+      init_args:
+        every_n_steps: 1000
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 3000
+        save_last: true
+        filename: "step-{step:06d}"
+    # Must be updated before running — set path to phase 2 checkpoint
+    # (run_dualnorm.py fills this in; index 2 is assumed by the driver)
+    - class_path: leads_foundry.callbacks.LoadModel
+      init_args:
+        reset_global_step: true
+        path: "hold"
+        strict: true
+    - class_path: leads_foundry.callbacks.timing.EpochTimingCallback
+
+lr_scheduler:
+  class_path: torch.optim.lr_scheduler.OneCycleLR
+  init_args:
+    max_lr: 0.000002
+    total_steps: 25000
+    pct_start: 0.0667   # ~1000 warmup steps out of 25000
+    anneal_strategy: cos
+    div_factor: 100.0         # initial lr = max_lr / div_factor = 1e-7
+    final_div_factor: 100.0   # final lr = initial_lr / final_div_factor = 1e-9
+
+optimizer:
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.000002
+    weight_decay: 0.0001
+
+model:
+  class_path: leads_foundry.tasks.mae_model.ACFinetune
+  init_args:
+    preprocess_first: true
+    preprocess:
+      class_path: leads_foundry.utils.normalizer.NormalizerPreprocess
+      init_args:
+        normalizer:
+          class_path: leads_foundry.utils.normalizer.REVin
+    taskhead:
+      class_path: leads_foundry.tasks.allen_cahn_head.DualNormAllenCahnHead
+      init_args:
+        num_features: 768
+        loss_type: "MSELoss"
+        upsample_factor: 8
+        decoder_channels: [256, 128, 64]
+        residual: true
+        dropout: 0.1
+        normalizer:
+          class_path: leads_foundry.utils.normalizer.REVin
+        use_physics_loss: true
+        physics_weight: 1.0
+        lam: 0.1
+        dual_s: 1.0     # 0.0 = plain strong-form (FD2) residual; 1.0 = discrete H^{-1} norm; 2.0 = flat jitter response
+        dual_mass: 1.0
+    backbone:
+      class_path: leads_foundry.backbones.vit.ViTBackbone
+      init_args:
+        in_chans: 1
+        img_size: 128
+        patch_size: 8
+        embed_dim: 768
+        depth: 12
+        num_heads: 12
+        num_register_tokens: 8
+
+data:
+  class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
+  init_args:
+    dataset_dir: 'data/steady-state/steady_state_wds/ood_poly'
+    batch_size: 128
+    max_shards: -1
