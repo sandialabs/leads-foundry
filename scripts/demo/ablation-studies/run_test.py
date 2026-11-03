@@ -1,3 +1,9 @@
+"""
+This was OLD LEGACY CODE which loaded the model and ran the OOD on the models.
+
+MJ believes this code will not work anymore without edits.
+"""
+
 import torch
 from leads_foundry.tasks.mae_model import ACFinetune
 from leads_foundry.utils.normalizer import IQRWithRolloff, NormalizerPreprocess

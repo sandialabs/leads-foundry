@@ -1,8 +1,11 @@
 # run_sweep_parallel.py
-# Parallel version of run_sweep.py (full sweep). All 5 pretrains + 5 nopretrain
+# Parallel version of sweep running. All 5 pretrains + 5 nopretrain
 # finetunes are enqueued up front; each pretrain enqueues its 5 dependent
 # finetunes when it finishes. Workers (one per GPU) pull from a shared queue
 # and exit once nothing is pending.
+
+# Correspond to Table 1: pretraining samples × finetuning pairs
+
 import queue
 import subprocess
 import tempfile
@@ -11,11 +14,18 @@ from pathlib import Path
 
 import yaml
 
+# Change to however many GPUs avail on your machine
 GPUS = [0]
+
+# Different number of samples
+# BIG NOTE: the first number loads the number of shards (containing 1k each), the second
+# number restricts the first shard to smaller. (e.g. i was not expecting initially to do
+# such a low number). For example, the following does 64, 256, 1k, 10k, ....
 SWEEP = list(zip([1, 1, 1, 10, 100], [64, 256, None, None, None]))
 SEED = 42
 
 
+# I know mask_ratio is here, but it is not used in this file.
 def run_basic_pretraining(
     shards, max_steps: int = 10, train_samples=None, mask_ratio=None, device=None
 ):
@@ -203,6 +213,8 @@ if __name__ == "__main__":
     lock = threading.Lock()
     pending = 0  # jobs enqueued but not yet fully completed
     failures = []
+
+    # Number of steps to run; please adapt!!!
     steps_finetune = 50000
     steps_pretrain = 1000000
 
@@ -233,50 +245,60 @@ if __name__ == "__main__":
 
         return enqueue
 
+    # --------------------------------------------------------------------------------
+    # Change the following to determine what jobs to run
+    # --------------------------------------------------------------------------------
+
     # Pretrains first (longest jobs); each enqueues its dependent finetunes on success
     # can comment out for no pretraining.
-    # for (shards, train_samples) in SWEEP:
-    #     put_job(
-    #         f"pretrain_{shards}_{train_samples}",
-    #         run_basic_pretraining,
-    #         dict(shards=shards, max_steps=steps_pretrain, train_samples=train_samples),
-    #         # on_success=make_finetune_enqueuer(shards, train_samples),
-    #     )
+    for shards, train_samples in SWEEP:
+        put_job(
+            f"pretrain_{shards}_{train_samples}",
+            run_basic_pretraining,
+            dict(shards=shards, max_steps=steps_pretrain, train_samples=train_samples),
+            # You can comment out for it to enqueue the finetune, and run it after the pretraining
+            # is done.
+            # on_success=make_finetune_enqueuer(shards, train_samples),
+        )
 
     # I just want to pretrain a SUPER large one and then finetune later
     pretrained_shards = 1000
     pretrained_train_samples = None
 
-    # put_job(
-    #     f"pretrain_{pretrained_shards}_{pretrained_train_samples}",
-    #     run_basic_pretraining,
-    #     dict(
-    #         shards=pretrained_shards,
-    #         max_steps=steps_pretrain,
-    #         train_samples=pretrained_train_samples,
-    #     ),
-    #     on_success=make_finetune_enqueuer(
-    #         pretrained_shards,
-    #         pretrained_train_samples,
-    #     ),
-    # )
+    put_job(
+        f"pretrain_{pretrained_shards}_{pretrained_train_samples}",
+        run_basic_pretraining,
+        dict(
+            shards=pretrained_shards,
+            max_steps=steps_pretrain,
+            train_samples=pretrained_train_samples,
+        ),
+        on_success=make_finetune_enqueuer(
+            pretrained_shards,
+            pretrained_train_samples,
+        ),
+    )
     make_finetune_enqueuer(
         pretrained_shards,
         pretrained_train_samples,
     )()
 
     # Nopretrain finetunes have no dependency
-    # for (shards, train_samples) in SWEEP:
-    #     put_job(
-    #         f"finetune_nopretrained_{shards}_{train_samples}",
-    #         run_finetuning_nopretrain,
-    #         dict(shards=shards, max_steps=steps_finetune, seed=SEED, train_samples=train_samples),
-    #     )
+    for shards, train_samples in SWEEP:
+        put_job(
+            f"finetune_nopretrained_{shards}_{train_samples}",
+            run_finetuning_nopretrain,
+            dict(
+                shards=shards,
+                max_steps=steps_finetune,
+                seed=SEED,
+                train_samples=train_samples,
+            ),
+        )
 
-    # # Just fine tune
-    # for (pt_shards, pt_train_samples) in SWEEP:
-    #     make_finetune_enqueuer(pt_shards, pt_train_samples)()
+    # --------------------------------------------------------------------------------
 
+    # Don't change this
     def worker(gpu):
         global pending
         while True:

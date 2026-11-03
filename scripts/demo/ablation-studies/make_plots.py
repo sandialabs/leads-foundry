@@ -1,4 +1,9 @@
-"""Generate the five README plots from CSV logs in logs/steady_state/."""
+"""
+Generate the five README plots from CSV logs in logs/steady_state/.
+
+THIS IS LEGACY CODE; i showed this picture back in teh day, but the template might be useful.
+
+"""
 
 from pathlib import Path
 

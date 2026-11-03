@@ -12,10 +12,10 @@ import yaml
 import os
 
 # Choice of GPUs to populate
-GPUS = [1, 2, 3, 4, 5, 6]
+GPUS = [4, 5, 6]
 
 MASK_RATIOS = [10, 30, 50, 70, 90]  # percent
-# PATCH_SIZES = [4, 8, 16, 32] # 2 is generally way too much
+# PATCH_SIZES = [4, 8, 16, 32] # 2 is generally way too much; ... do not do!
 PATCH_SIZES = [4]
 PRETRAIN_SHARDS = 1000
 FINETUNE_SIZES = [(1, 64), (1, None), (100, None)]  # (max_shards, train_samples)
@@ -27,10 +27,11 @@ CKPT_EVERY = 50_000  # must divide PRETRAIN_STEPS so the final step is saved; ki
 assert PRETRAIN_STEPS % CKPT_EVERY == 0  # CHANGED (new)
 
 EXPERIMENT = "mr_ps_ablation"
-LOG_ROOT = Path("logs/steady_state")  # CHANGED (new): was hardcoded in several places
+LOG_ROOT = Path("logs/steady_state")
 
 
 # micro-batches per optimizer step, by patch size; global batch stays 64
+# Use AI to explain to you lol.
 GRAD_ACCUM = {4: 2}
 
 
@@ -62,9 +63,6 @@ def ckpt_finished(run_dir, expected_steps):
     return state.get("global_step", 0) >= expected_steps
 
 
-# >>> CHANGED (new): single source of truth for run names, used by both the
-# run functions and the skip checks (the old skip check built the finetune name
-# separately and would mismatch if train_samples were None).
 def pretrain_run_name(mask_pct, patch_size):
     return f"pretrain_{PRETRAIN_SHARDS}_mask{mask_pct}_patch{patch_size}"
 
@@ -120,16 +118,13 @@ def run_ablation_pretraining(
     # callbacks[1] is MAEVisualizationCallback; keep its patching consistent
     config["trainer"]["callbacks"][1]["init_args"]["patch_size"] = patch_size
 
-    # >>> CHANGED (new): callbacks[0] is the ModelCheckpoint. Save every 50k so
     # step 150k (the final step) actually gets written, along with last.ckpt.
     config["trainer"]["callbacks"][0]["init_args"]["every_n_train_steps"] = CKPT_EVERY
-    # <<< CHANGED
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
         yaml.dump(config, f)
         temp_config = f.name
 
-    # >>> CHANGED (new): resume logic.
     # The unfinished last.ckpt (step 100k) is renamed to resume_from.ckpt and we
     # resume from that. Renaming matters: if a last.ckpt already exists in the
     # directory, a fresh ModelCheckpoint writes last-v1.ckpt instead of
@@ -159,20 +154,17 @@ def run_ablation_pretraining(
         cmd += ["--ckpt_path", str(resume)]
     else:
         print(f"{run_name}: no checkpoint found, training from scratch")
-    # <<< CHANGED
 
     try:
         subprocess.run(cmd, check=True, env=subprocess_env(master_port))
     finally:
         Path(temp_config).unlink()
 
-    # >>> CHANGED (new): fail loudly if the final checkpoint still isn't there,
     # so the dependent finetunes don't run on a stale backbone.
     if not ckpt_finished(run_dir, max_steps):
         raise subprocess.CalledProcessError(
             1, cmd, f"{run_name}: last.ckpt did not reach {max_steps} steps"
         )
-    # <<< CHANGED
 
 
 def run_ablation_finetuning(
@@ -293,6 +285,7 @@ if __name__ == "__main__":
 
         return enqueue
 
+    # ------------------------ RUN LOGIC BELOW ----------------
     for mask_pct in MASK_RATIOS:
         for patch_size in PATCH_SIZES:
             pre_name = pretrain_run_name(mask_pct, patch_size)
@@ -320,27 +313,27 @@ if __name__ == "__main__":
     #         else:
     #             print(f"SKIP {pre_name}: backbone not at {PRETRAIN_STEPS}, not finetuning")
 
-    # Scratch baseline
-    for patch_size in PATCH_SIZES:
-        for shards, train_samples in FINETUNE_SIZES:
-            ft_name = scratch_run_name(patch_size, shards, train_samples, SEED)
-            if ckpt_finished(LOG_ROOT / ft_name, FINETUNE_STEPS):
-                print(f"SKIP {ft_name}: already done")
-                continue
-            put_job(
-                ft_name,
-                run_ablation_finetuning,
-                dict(
-                    mask_pct=None,
-                    patch_size=patch_size,
-                    shards=shards,
-                    train_samples=train_samples,
-                    max_steps=FINETUNE_STEPS,
-                    seed=SEED,
-                    scratch=True,
-                ),
-            )
-
+    # Scratch baseline; though i don't report this, it's not really used.
+    # for patch_size in PATCH_SIZES:
+    #     for shards, train_samples in FINETUNE_SIZES:
+    #         ft_name = scratch_run_name(patch_size, shards, train_samples, SEED)
+    #         if ckpt_finished(LOG_ROOT / ft_name, FINETUNE_STEPS):
+    #             print(f"SKIP {ft_name}: already done")
+    #             continue
+    #         put_job(
+    #             ft_name,
+    #             run_ablation_finetuning,
+    #             dict(
+    #                 mask_pct=None,
+    #                 patch_size=patch_size,
+    #                 shards=shards,
+    #                 train_samples=train_samples,
+    #                 max_steps=FINETUNE_STEPS,
+    #                 seed=SEED,
+    #                 scratch=True,
+    #             ),
+    #         )
+    # ------------------------ RUN LOGIC BELOW ----------------
     def worker(gpu, master_port):
         global pending
         while True:
