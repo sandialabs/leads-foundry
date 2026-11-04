@@ -2,8 +2,10 @@ seed_everything: 42
 
 trainer:
   accelerator: gpu
-  devices: [6, 7]
-  strategy: ddp_find_unused_parameters_true
+  # Old three-phase setting:
+  # devices: [6, 7]
+  # strategy: ddp_find_unused_parameters_true
+  devices: [0]
   # max_epochs: 40
   max_steps: 50000
   val_check_interval: 1000
@@ -14,21 +16,28 @@ trainer:
     - class_path: lightning.pytorch.loggers.CSVLogger
       init_args:
         save_dir: "./logs"
-        name: "allen_cahn"
+        # Old three-phase namespace:
+        # name: "allen_cahn"
+        name: "steady_state"
         # version: "pretrain"
     - class_path: lightning.pytorch.loggers.MLFlowLogger
       init_args:
         tracking_uri: "./mlruns"
-        experiment_name: "allen_cahn"
+        # Old three-phase namespace:
+        # experiment_name: "allen_cahn"
+        experiment_name: "steady_state"
         # run_name: ${oc.env:RUN_NAME,pretrain_default}
   callbacks:
     - class_path: lightning.pytorch.callbacks.ModelCheckpoint
       init_args:
         # save_on_train_epoch_end: true
-        every_n_train_steps: 10000
+        # Old three-phase checkpoint cadence:
+        # every_n_train_steps: 10000
+        every_n_train_steps: 100000
         save_last: true
         # every_n_epochs: 1
         filename: "step-{step:06d}"
+        save_top_k: -1
     - class_path: leads_foundry.callbacks.mae_plot.MAEVisualizationCallback
       init_args:
         log_every_n_steps: 2000
@@ -41,16 +50,16 @@ lr_scheduler:
   init_args:
     start_factor: 0.01
     end_factor: 1.0
-    total_iters: 100  
+    total_iters: 100
 
 optimizer: # Overwrite default
   class_path: torch.optim.AdamW
   init_args:
     lr: 0.0001
-    weight_decay: 0.01 
+    weight_decay: 0.01
 
 model:
-  class_path: leads_foundry.tasks.mae_model.MAETask 
+  class_path: leads_foundry.tasks.mae_model.MAETask
   init_args:
     preprocess_first: true
     preprocess:
@@ -84,5 +93,5 @@ model:
 data:
   class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
   init_args:
-    batch_size: 64 
-    max_shards: -1 
+    batch_size: 64
+    max_shards: -1

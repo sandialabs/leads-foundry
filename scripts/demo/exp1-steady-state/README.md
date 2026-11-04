@@ -24,7 +24,7 @@ Identical to exp1's `run_sweep_pretrain.py` (1 shard = 1k samples):
 3. **Finetune with no pretraining** (randomly initialized backbone) at each data
    size (3 runs).
 4. **Finetune with frozen pretrained backbone**, same 3×3 grid (9 runs).
-5. **Test OOD** (`run_test.py`) on the poly OOD split. Note the steady-state
+5. **Test OOD** (`run_ood.py`) on the poly OOD split. Note the steady-state
    dataset has **no `ood_radial`** split — only `ood_poly`.
 
 Model/recipe is exp1's exactly: ViT-B backbone (768/12/12, patch 8, 8 register
@@ -41,7 +41,7 @@ physics losses) so results are directly comparable to exp1.
 | `steady_state_finetune.yaml` | `allen_cahn_finetune.yaml` | `dataset_dir`, logger names |
 | `steady_state_test_ood.yaml` | `allen_cahn_test_ood.yaml` | `dataset_dir` (→ `ood_poly`), logger names |
 | `run_sweep_pretrain.py` | same | yaml filenames, `logs/steady_state/` paths, finetune `max_steps` restored to 15000 (exp1's file had a debug leftover of 1000) |
-| `run_test.py` | same | checkpoint paths, steady-state `ood_poly` path; dropped exp1's combined-pretraining block (no Burgers arm here) |
+| `run_ood.py` | same | checkpoint paths, steady-state `ood_poly` path; dropped exp1's combined-pretraining block (no Burgers arm here) |
 | `make_plots.py` | same | `LOGS` path |
 
 Not carried over: `combined_pretraining.yaml` / `run_combined_sweep_pretrain.py`
@@ -52,7 +52,7 @@ Not carried over: `combined_pretraining.yaml` / `run_combined_sweep_pretrain.py`
 
 ```
 python run_sweep_pretrain.py   # full sweep; starts with `just cleanexperiment`
-python run_test.py             # OOD eval of the finetuned checkpoints
+python run_ood.py             # OOD eval of the finetuned checkpoints
 python make_plots.py           # writes the five comparison plots to images/
 ```
 

@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 
 BASE_CONFIG = "allen_cahn_dualnorm.yaml"
+RUN_SUFFIX = "_cnn_decoder"
 
 
 def _launch(config, max_steps: int, seed: int):
@@ -65,11 +66,15 @@ def run_dualnorm_physics(
     dual_s: float = 1.0,
 ):
     """Full three-phase: load the phase-2 data-finetuned checkpoint."""
-    run_name = "ft_dualnorm" if dual_s == 1.0 else f"ft_dualnorm_s{dual_s}"
+    run_name = (
+        f"ft_dualnorm{RUN_SUFFIX}"
+        if dual_s == 1.0
+        else f"ft_dualnorm_s{dual_s}{RUN_SUFFIX}"
+    )
     config = _base_config(shards, run_name, dual_s)
-    phase2 = f"finetune_{shards}_pretrained_{pretrained_shards}_seed{seed}"
+    phase2 = f"finetune_{shards}_pretrained_{pretrained_shards}_seed{seed}{RUN_SUFFIX}"
     config["trainer"]["callbacks"][2]["init_args"]["path"] = (
-        f"logs/allen_cahn/{phase2}/checkpoints/last.ckpt"
+        f"logs/steady_state/{phase2}/checkpoints/last.ckpt"
     )
     _launch(config, max_steps, seed)
 
@@ -83,11 +88,11 @@ def run_residual_strongform(
     spectral loss then equals area * MSE(-lap_h u + u^3 - f) exactly (verified to
     float32 roundoff). So the ONLY difference vs ft_dualnorm is the norm exponent.
     """
-    run_name = "ft_residual"
+    run_name = f"ft_residual{RUN_SUFFIX}"
     config = _base_config(shards, run_name, dual_s=0.0)
-    phase2 = f"finetune_{shards}_pretrained_{pretrained_shards}_seed{seed}"
+    phase2 = f"finetune_{shards}_pretrained_{pretrained_shards}_seed{seed}{RUN_SUFFIX}"
     config["trainer"]["callbacks"][2]["init_args"]["path"] = (
-        f"logs/allen_cahn/{phase2}/checkpoints/last.ckpt"
+        f"logs/steady_state/{phase2}/checkpoints/last.ckpt"
     )
     _launch(config, max_steps, seed)
 
@@ -100,16 +105,14 @@ def run_dualnorm_nofinetune(
     dual_s: float = 1.0,
 ):
     """Phase 3 from the pretrained backbone only (skips phase 2 data finetune)."""
-    run_name = (
-        f"ft_dualnorm_nofinetune_{shards}_pretrained_{pretrained_shards}_seed{seed}"
-    )
+    run_name = f"ft_dualnorm_nofinetune_{shards}_pretrained_{pretrained_shards}_seed{seed}{RUN_SUFFIX}"
     config = _base_config(shards, run_name, dual_s)
     # Load only the backbone (not the full model) from the pretrain checkpoint
     config["trainer"]["callbacks"][2] = {
         "class_path": "leads_foundry.callbacks.LoadBackbone",
         "init_args": {
             "reset_global_step": True,
-            "path": f"logs/allen_cahn/pretrain_{pretrained_shards}/checkpoints/last.ckpt",
+            "path": f"logs/steady_state/pretrain_{pretrained_shards}{RUN_SUFFIX}/checkpoints/last.ckpt",
         },
     }
     _launch(config, max_steps, seed)
@@ -119,7 +122,7 @@ def run_dualnorm_nopretrain(
     shards, max_steps: int = 25000, seed: int = 42, dual_s: float = 1.0
 ):
     """Phase 3 from random init (no pretrain, no data finetune)."""
-    run_name = f"ft_dualnorm_nopretrain_{shards}_seed{seed}"
+    run_name = f"ft_dualnorm_nopretrain_{shards}_seed{seed}{RUN_SUFFIX}"
     config = _base_config(shards, run_name, dual_s)
     # Don't load any weights
     config["trainer"]["callbacks"].pop(2)
@@ -133,7 +136,7 @@ def run_residual_strongform_nopretrain(shards, max_steps: int = 25000, seed: int
     isolates whether the collapse is caused by the strong-form loss itself rather
     than the warm start. Same dual_s=0 => area * MSE(-lap_h u + u^3 - f) by Parseval.
     """
-    run_name = f"ft_residual_nopretrain_{shards}_seed{seed}"
+    run_name = f"ft_residual_nopretrain_{shards}_seed{seed}{RUN_SUFFIX}"
     config = _base_config(shards, run_name, dual_s=0.0)
     # Don't load any weights (random init)
     config["trainer"]["callbacks"].pop(2)
@@ -145,7 +148,7 @@ def run_residual_strongform_nopretrain(shards, max_steps: int = 25000, seed: int
 
 if __name__ == "__main__":
     # Primary arm: warm start from the existing phase-2 checkpoint
-    # (logs/allen_cahn/finetune_10_pretrained_10_seed42). Phases 1-2 are NOT rerun.
+    # (logs/steady_state/finetune_10_pretrained_10_seed42_cnn_decoder). Phases 1-2 are NOT rerun.
     for shards in [10]:
         for seed in [42]:
             print(f"\n{'=' * 50}")

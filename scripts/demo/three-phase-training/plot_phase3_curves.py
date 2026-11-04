@@ -12,20 +12,24 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 LOGS = Path("logs")
-OUT = Path("images/phase3_curves")
+OUT = Path("images/phase3_curves_cnn_decoder")
 
 # label -> (csv dir, color, linestyle)
 ARMS = {
-    "energy (full 3-phase)": ("allen_cahn_physics/ft_physics", "C2", "-"),
-    "dual-norm (full 3-phase)": ("allen_cahn_dualnorm/ft_dualnorm", "C0", "-"),
+    "energy (full 3-phase)": ("allen_cahn_physics/ft_physics_cnn_decoder", "C2", "-"),
+    "dual-norm (full 3-phase)": (
+        "allen_cahn_dualnorm/ft_dualnorm_cnn_decoder",
+        "C0",
+        "-",
+    ),
     # "strong-form (full 3-phase)":  ("allen_cahn_dualnorm/ft_residual", "C3", "-"),
     "energy (no pretrain, no ft)": (
-        "allen_cahn_physics/ft_physics_nopretrain_10_seed42",
+        "allen_cahn_physics/ft_physics_nopretrain_10_seed42_cnn_decoder",
         "C4",
         "--",
     ),
     "energy (pretrain only, no ft)": (
-        "allen_cahn_physics/ft_physics_nofinetune_10_pretrained_10_seed42",
+        "allen_cahn_physics/ft_physics_nofinetune_10_pretrained_10_seed42_cnn_decoder",
         "C5",
         "--",
     ),

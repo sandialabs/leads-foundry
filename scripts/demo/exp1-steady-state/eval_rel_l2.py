@@ -1,6 +1,6 @@
 """Compute dataset-level relative-L2 error over the full val set for each
 completed finetune checkpoint (the logged val/rel_l2_error is a single
-plotting sample and unusable). Mirrors run_test.py's model construction."""
+plotting sample and unusable). Mirrors run_ood.py's model construction."""
 
 import json
 

@@ -1,35 +1,34 @@
-import torch
-from leads_foundry.tasks.mae_model import ACFinetune
-from leads_foundry.utils.normalizer import REVin, NormalizerPreprocess
-from leads_foundry.tasks.allen_cahn_head import AllenCahnHead
-from leads_foundry.backbones.vit import ViTBackbone
-from leads_foundry.datasets.allen_cahn_data import ACDataModule
-from lightning import Trainer
-from lightning.pytorch.loggers import MLFlowLogger, CSVLogger
-from pathlib import Path
-from leads_foundry.callbacks.plot_callbacks import BasicPlotCallback
-
 import argparse
+from pathlib import Path
+
+import torch
+from lightning import Trainer
+from lightning.pytorch.loggers import CSVLogger, MLFlowLogger
+
+from leads_foundry.backbones.vit import ViTBackbone
+from leads_foundry.callbacks.plot_callbacks import BasicPlotCallback
+from leads_foundry.datasets.allen_cahn_data import ACDataModule
+from leads_foundry.tasks.cnn_segmentation import CNNSegmentationHead
+from leads_foundry.tasks.mae_model import ACFinetune
+from leads_foundry.utils.normalizer import IQRWithRolloff, NormalizerPreprocess
 
 parser = argparse.ArgumentParser()
-
 parser.add_argument("DATASET_DIR")
-
 args = parser.parse_args()
 
+RUN_SUFFIX = "_cnn_decoder"
+
+# Matches allen_cahn_finetune.yaml, which now mirrors the latest ablation recipe.
 model = ACFinetune(
     preprocess_first=True,
-    preprocess=NormalizerPreprocess(REVin()),
-    taskhead=AllenCahnHead(
+    preprocess=NormalizerPreprocess(IQRWithRolloff()),
+    taskhead=CNNSegmentationHead(
         num_features=768,
-        loss_type="MSELoss",
+        loss_type="rel_l2",
         upsample_factor=8,
         decoder_channels=[256, 128, 64],
         residual=True,
         dropout=0.1,
-        normalizer=REVin(),
-        use_physics_loss=False,
-        physics_weight=0.0,
     ),
     backbone=ViTBackbone(
         in_chans=1,
@@ -39,6 +38,7 @@ model = ACFinetune(
         depth=12,
         num_heads=12,
         num_register_tokens=8,
+        return_nlc=False,
     ),
 )
 
@@ -74,8 +74,10 @@ def load_and_test(ckpt_path, run_name, data):
 
 
 def run_finetuning(shards, pretrained_shards, seed, ood_type, data):
-    run_name = f"finetune_{shards}_pretrained_{pretrained_shards}_seed{seed}"
-    ckpt_path = f"logs/allen_cahn/{run_name}/checkpoints/last.ckpt"
+    run_name = (
+        f"finetune_{shards}_pretrained_{pretrained_shards}_seed{seed}{RUN_SUFFIX}"
+    )
+    ckpt_path = f"logs/steady_state/{run_name}/checkpoints/last.ckpt"
     load_and_test(ckpt_path, f"{run_name}_ood{ood_type}", data)
 
 

@@ -33,12 +33,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument(
         "--energy",
-        default="logs/allen_cahn_physics/ft_physics",
+        default="logs/allen_cahn_physics/ft_physics_cnn_decoder",
         help="CSVLogger dir of the energy run",
     )
     p.add_argument(
         "--dual",
-        default="logs/allen_cahn_dualnorm/ft_dualnorm",
+        default="logs/allen_cahn_dualnorm/ft_dualnorm_cnn_decoder",
         help="CSVLogger dir of the dual-norm run",
     )
     args = p.parse_args()

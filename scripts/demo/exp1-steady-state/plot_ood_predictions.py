@@ -56,7 +56,7 @@ def load_sample(shard, idx=0):
 
 
 def build_model():
-    """ACFinetune matching steady_state_finetune.yaml / run_test.py."""
+    """ACFinetune matching steady_state_finetune.yaml / run_ood.py."""
     return ACFinetune(
         preprocess_first=True,
         preprocess=NormalizerPreprocess(IQRWithRolloff()),
