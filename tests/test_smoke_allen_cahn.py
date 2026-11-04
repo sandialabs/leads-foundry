@@ -12,7 +12,7 @@ from lightning.pytorch import LightningDataModule, Trainer
 
 from leads_foundry.datasets.allen_cahn_data import custom_collate
 
-_EXP1 = os.path.join(os.path.dirname(__file__), "../scripts/demo/exp1")
+_EXP1 = os.path.join(os.path.dirname(__file__), "../scripts/demo/ablation-studies")
 
 
 # ---------------------------------------------------------------------------
@@ -174,14 +174,14 @@ def _smoke_trainer():
 
 
 def test_mae_pretrain_one_batch():
-    cfg = _make_tiny(_load_yaml("allen_cahn.yaml"))
+    cfg = _make_tiny(_load_yaml("steady_state.yaml"))
     model = _instantiate(cfg["model"])
     _attach_optimizers(model, cfg["optimizer"], cfg.get("lr_scheduler"))
     _smoke_trainer().fit(model, datamodule=FakeACDataModule())
 
 
 def test_mae_finetune_one_batch():
-    cfg = _make_tiny(_load_yaml("allen_cahn_finetune.yaml"))
+    cfg = _make_tiny(_load_yaml("steady_state_finetune.yaml"))
     model = _instantiate(cfg["model"])
     _attach_optimizers(model, cfg["optimizer"], cfg.get("lr_scheduler"))
     _smoke_trainer().fit(model, datamodule=FakeACDataModule())
