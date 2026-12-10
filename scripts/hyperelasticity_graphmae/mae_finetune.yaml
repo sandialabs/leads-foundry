@@ -1,0 +1,39 @@
+seed_everything: 42
+trainer:
+  accelerator: gpu
+  devices: 1
+  max_steps: 10000
+  log_every_n_steps: 100
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "run"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "file:./mlruns"
+        experiment_name: "finetune_3"
+  callbacks:
+    - class_path: leads_foundry.callbacks.Plot
+      init_args:
+        plotter: main.plotDS
+    - class_path: leads_foundry.callbacks.Load
+      init_args:
+        module: model
+        path: "ckpts/mae/last.ckpt"
+optimizer: # Overwrite default
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.001 # From Elise's yaml
+    weight_decay: 0.01 # From Elise's yaml
+model:
+  class_path: main.LitMeshPred
+  init_args:
+    lr: 0.001 # From Elise's yaml
+data:
+  class_path: leads_foundry.datasets.helasticity.HElasticityDataMod
+  init_args:
+    batch_size: 32
+    unstructured: True

@@ -1,0 +1,61 @@
+# lightning.pytorch==2.5.6
+seed_everything: true
+trainer:
+  accelerator: gpu
+  devices: [0]
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "run"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "finetune"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: "ckpts/poisson_finetune"
+        save_last: true
+        every_n_epochs: 2
+        filename: "{step}-{loss:.2f}"
+    - class_path: leads_foundry.callbacks.Plot
+      init_args:
+        plotter: main.plotPred
+    - class_path: leads_foundry.callbacks.Load
+      init_args:
+        module: backbone
+        path: "ckpts/spnn/last.ckpt"
+    - class_path: leads_foundry.callbacks.LoRa
+      init_args:
+        module: backbone #can also be a list of modules, [out_proj,linear1]
+        rank: 8
+        alpha: 1
+  max_epochs: 2
+  strategy: "ddp_find_unused_parameters_true"
+model:
+  class_path: main.MSETask
+  init_args:
+    backbone:
+      class_path: leads_foundry.backbones.transformers.EncTransformerBackbone
+      init_args:
+        d_model: 512
+        nhead: 4
+        num_layers: 6
+    tokenizer:
+      class_path: main.MLPTokenizer
+      init_args:
+        dimi: 6016
+        layers: [1024,512,512]
+    taskhead:
+      class_path: main.MLPTaskHead
+      init_args:
+        dimi: 512
+        layers: [512,1024,6016]
+data:
+  class_path: leads_foundry.datasets.poisson.Poisson_DataMod
+  init_args:
+    batch_size: 20
+    n_samps: 10000

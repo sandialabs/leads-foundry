@@ -1,0 +1,62 @@
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: 2
+  max_steps: 50000
+  log_every_n_steps: 400
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "run"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "mae_scaling_ddp"
+  callbacks:
+    - class_path: leads_foundry.callbacks.timing.EpochTimingCallback
+  strategy: "ddp"
+  # strategy: "fsdp"
+
+optimizer: # Overwrite default
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.00001 # From Elise's yaml
+    weight_decay: 0.01 # From Elise's yaml
+
+model:
+  class_path: leads_foundry.tasks.mae_model.MAETask 
+  init_args:
+    preprocess_first: true
+    preprocess:
+      class_path: leads_foundry.tasks.mae_model.MAEPreprocess
+      init_args:
+        patch_size: 8
+        mask_ratio: 0.75
+    backbone:
+      class_path: leads_foundry.backbones.vit.ViTBackbone
+      init_args:
+        in_chans: 1
+        img_size: 128
+        embed_dim: 768
+        depth: 12
+        num_heads: 8
+        patch_size: 8
+        num_register_tokens: 8
+    taskhead:
+      - class_path: leads_foundry.tasks.mae_model.MAEHead
+        init_args:
+          tile_size: 128
+          embed_dim: 768 # Should match embed_dim below
+          in_chans: 1
+          decoder_depth: 1
+          decoder_dim: 512 # Something small again
+          loss_type: "l2"
+
+
+data:
+  class_path: leads_foundry.datasets.helasticity.HElasticityDataMod
+  init_args:
+    batch_size: 32 

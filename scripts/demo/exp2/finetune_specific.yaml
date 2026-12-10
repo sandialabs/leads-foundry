@@ -1,0 +1,36 @@
+seed_everything: 42
+
+trainer:
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "allen_cahn"
+        version: "finetune"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "allen_cahn"
+        run_name: "finetune"
+  callbacks:
+    - class_path: leads_foundry.callbacks.plot_callbacks.BasicPlotCallback
+      init_args:
+        every_n_epochs: 1
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        save_on_train_epoch_end: true
+        save_last: true
+        every_n_epochs: 3
+        filename: "epoch-{epoch:03d}"
+    - class_path: leads_foundry.callbacks.LoadBackbone
+      init_args:
+        path: "./logs/allen_cahn/pretrain/checkpoints/last.ckpt"
+
+
+data:
+  class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
+  init_args:
+    batch_size: 24 
+    max_shards: -1

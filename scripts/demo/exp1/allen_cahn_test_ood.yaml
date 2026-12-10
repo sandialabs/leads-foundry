@@ -1,0 +1,49 @@
+seed_everything: 42
+ckpt_path: logs/allen_cahn/finetune_70_pretrained_30/checkpoints/last.ckpt
+
+trainer:
+  accelerator: gpu
+  devices: [4]
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "test_ood"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "test_ood"
+
+model:
+  class_path: leads_foundry.tasks.mae_model.MAETask 
+  init_args:
+    preprocess_first: true
+    preprocess:
+      class_path: leads_foundry.utils.normalizer.NormalizerPreprocess
+      init_args:
+        normalizer:
+          class_path: leads_foundry.utils.normalizer.IQRWithRolloff
+    taskhead:
+      class_path: leads_foundry.tasks.segmentation.SegmentationHead
+      init_args:
+        num_features: 768 
+        loss_type: "l1"
+        upsample_factor: 8 
+    backbone:
+      class_path: leads_foundry.backbones.vit.ViTBackbone
+      init_args:
+        in_chans: 1
+        img_size: 128
+        patch_size: 8
+        embed_dim: 768
+        depth: 12
+        num_heads: 12
+        num_register_tokens: 8
+        return_nlc: false
+
+data:
+  class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
+  init_args:
+    batch_size: 64 # 12 # From Elise's allen_cahn
+    max_shards: -1 # Set to negative 1 for use all 
+

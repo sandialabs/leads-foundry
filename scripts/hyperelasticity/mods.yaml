@@ -1,0 +1,14 @@
+LoRa:
+  class_path: leads_foundry.callbacks.LoRa
+  init_args:
+    module: backbone
+    rank: 128
+Freeze:
+  class_path: leads_foundry.callbacks.Freeze
+  init_args:
+    module: backbone
+Load:
+  class_path: leads_foundry.callbacks.Load
+  init_args:
+    module: backbone
+    path: "ckpts_helast/mae/last-v1.ckpt"

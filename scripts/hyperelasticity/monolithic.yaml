@@ -1,0 +1,75 @@
+seed_everything: 42
+
+trainer:
+  #num_nodes: 1
+  accelerator: gpu
+  devices: 4
+  # devices: [0,1,2]
+  max_epochs: 40
+  max_steps: 5000000
+  log_every_n_steps: 1000
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "run"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "file:./mlruns"
+        experiment_name: "mae_finetune"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: "ckpts/finetune"
+        save_last: "link"
+        monitor: "val_loss"
+        every_n_train_steps: 1000
+        filename: "{step}-{val_loss:.2f}"
+    - class_path: leads_foundry.callbacks.timing.EpochTimingCallback
+    - class_path: leads_foundry.callbacks.Plot
+      init_args:
+        plotter: main.plotPred
+  #strategy:
+  #  - class_path: lightning.pytorch.strategies.FSDPStrategy
+  #  - class_path: lightning.pytorch.strategies.DDPStrategy
+  # strategy: "ddp"
+  # strategy: "fsdp"
+  #
+
+#optimizer: # Overwrite default
+#  class_path: torch.optim.AdamW
+#  init_args:
+#    lr: 0.00001 # From Elise's yaml
+#    weight_decay: 0.01 # From Elise's yaml
+
+model:
+  class_path: main.MSETask
+  init_args:
+    backbone:
+      class_path: leads_foundry.backbones.vit.ViTBackbone
+      init_args:
+        in_chans: 1
+        img_size: 128
+        embed_dim: 768
+        depth: 12
+        num_heads: 8
+        patch_size: 8
+        num_register_tokens: 8
+    taskhead:
+      class_path: main.CNNSegmentationHead
+      init_args:
+        num_features: 768
+        loss_type: "MSELoss"
+        upsample_factor: 8
+        decoder_channels: [256, 128, 64]
+        residual: true
+        dropout: 0.1
+        num_output_classes: 2
+
+
+data:
+  class_path: leads_foundry.datasets.helasticity.HElasticityDataMod
+  init_args:
+    batch_size: 32 

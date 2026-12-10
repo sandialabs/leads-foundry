@@ -1,0 +1,63 @@
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed
+  max_steps: 15000
+  val_check_interval: 500
+  check_val_every_n_epoch: null
+  limit_val_batches: 50
+  log_every_n_steps: 100
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "steady_state"
+        version: "finetune_default"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "steady_state_graphmae"
+        run_name: "finetune_default"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 3000
+        save_last: true
+        filename: "step-{step:07d}"
+    # Best val checkpoint; run_sweep.py tests this one, not last.ckpt
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val_rel_l2
+        mode: min
+        save_top_k: 1
+        filename: "best-{step:07d}-{val_rel_l2:.4f}"
+    - class_path: main.PlotEveryN
+      init_args:
+        plotter: main.plotPred
+        every_n_steps: 1000
+    - class_path: lightning.pytorch.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: step
+
+model:
+  class_path: main.LitGridPred
+  init_args:
+    # Peak lr; run_sweep.py sweeps it (FINETUNE_LRS). schedule: constant with
+    # lr 1e-5 and warmup_steps 0 reproduces the ablation-studies finetune.
+    lr: 0.0003
+    weight_decay: 0.01
+    warmup_steps: 500
+    schedule: cosine
+    patch_size: 64 # must match the pretrain run
+    pretrained_ckpt: null
+    freeze_encoder: false
+    loss_type: rel_l2
+
+data:
+  class_path: steady_state_data.SteadyStateDataModule
+  init_args:
+    batch_size: 32
+    num_workers: 8
+    max_shards: -1

@@ -1,0 +1,36 @@
+trainer:
+  accelerator: gpu
+  max_epochs: 10
+  enable_checkpointing: true
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "burgers_ar"
+        version: "pretrain"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "burgers_ar"
+        run_name: "pretrain"
+  callbacks: # So you cannot overwrite just *one* in a list! 
+    - class_path: leads_foundry.callbacks.plot_callbacks.ARPlotCallback
+      init_args:
+        every_n_epochs: 1
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        every_n_epochs: 3
+
+
+model:
+  init_args:
+    backbone:
+      class_path: leads_foundry.models.simple_transformer.SimpleBackbone
+      init_args:
+        d_model: 256
+        nhead: 8
+        num_layers: 6
+        dim_feedforward: 1024
+        dropout: 0.1

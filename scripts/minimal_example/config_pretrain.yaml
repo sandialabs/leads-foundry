@@ -1,0 +1,50 @@
+# lightning.pytorch==2.5.6
+seed_everything: true
+trainer:
+  accelerator: gpu
+  devices: [0,1]
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "run"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "pretrain"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: "ckpts/spnn"
+        save_last: "link"
+        monitor: "loss"
+        every_n_train_steps: 50
+        filename: "{step}-{loss:.2f}"
+  max_steps: 10000
+  strategy: "ddp"
+model:
+  class_path: leads_foundry.tasks.mae_model.MAETask
+  init_args:
+    backbone:
+      class_path: leads_foundry.backbones.transformers.EncTransformerBackbone
+      init_args:
+        d_model: 512
+        nhead: 4
+        num_layers: 6
+    tokenizer:
+      class_path: main.MLPTokenizerSPNN
+      init_args:
+        dimi: 211
+        layers: [256,256,256,512]
+    taskhead:
+      class_path: main.MLPTaskHead
+      init_args:
+        dimi: 512
+        layers: [256,64,16,4]
+data:
+  class_path: leads_foundry.datasets.spnn.SPNN_DataMod
+  init_args:
+    batch_size: 10
+    num_workers: 50

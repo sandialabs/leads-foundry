@@ -1,0 +1,73 @@
+[project]
+name = "leads-foundry"
+version = "0.1.0"
+description = "Foundation model training framework"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "h5py>=3.15.1",
+    "lightly>=1.5.22",
+    "lightning[pytorch-extra]>=2.6.0",
+    "meshio>=5.3.5",
+    "mlflow>=3.8.1",
+    "omegaconf>=2.3.0",
+    "optree>=0.18.0",
+    "scikit-learn>=1.8.0",
+    "timm>=1.0.24",
+    "torch",
+    "torch-geometric>=2.7.0",
+    "torchdiffeq>=0.2.5",
+    "torchvision",
+    "webdataset>=1.0.2",
+    "the_well",
+    "prodigyopt>=1.1.2",
+]
+
+[project.optional-dependencies]
+docs = [
+  "sphinx>=7.0.0",
+  "sphinx-rtd-theme>=2.0.0",
+  "sphinx-autodoc-typehints>=1.25.0",
+  "sphinx_copybutton",
+  "myst-parser>=2.0.0",
+  "doc8",
+  "requests>=2.31", 
+]
+
+test = [
+    "pytest>=7.0",
+    "pytest-cov",
+]
+
+dev = [
+  "ruff>=0.15.0",
+  "pre-commit>=3.7.0",
+  "jupyterlab>=4.0",
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu129", marker = "sys_platform == 'linux'" },
+]
+torchvision = [
+    { index = "pytorch-cu129", marker = "sys_platform == 'linux'" },
+]
+
+
+[[tool.uv.index]]
+name = "pytorch-cu129"
+url = "https://download.pytorch.org/whl/cu129"
+explicit = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+xfail_strict = true
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.sdist]
+exclude = ["uv.lock", "justfile"]

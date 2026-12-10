@@ -1,0 +1,84 @@
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: [6]
+  strategy: ddp_find_unused_parameters_true
+  max_steps: 15000
+  val_check_interval: 500
+  check_val_every_n_epoch: null
+  log_every_n_steps: 200
+  enable_checkpointing: true
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "allen_cahn"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "allen_cahn"
+  callbacks:
+    - class_path: leads_foundry.callbacks.plot_callbacks.BasicPlotCallback
+      init_args:
+        every_n_steps: 1000
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        # save_on_train_epoch_end: true
+        every_n_train_steps: 3000
+        save_last: true
+        # every_n_epochs: 1
+        filename: "step-{step:06d}"
+    # This must be changed; this yaml file will not run
+    - class_path: leads_foundry.callbacks.LoadBackbone
+      init_args:
+        reset_global_step: True
+        path: "hold"        
+        # path: "./pretrain_logs/pretrain/version_0/checkpoints/epoch-epoch=004.ckpt"
+    # - class_path: leads_foundry.callbacks.channels.InflateInputChannels
+    #   init_args:
+    #     target_channels: 2
+    #     mode: "zero"
+    - class_path: leads_foundry.callbacks.timing.EpochTimingCallback
+optimizer: # Overwrite default
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.00001
+    weight_decay: 0.01
+
+model:
+  class_path: leads_foundry.tasks.mae_model.ACFinetune 
+  init_args:
+    preprocess_first: true
+    preprocess:
+      class_path: leads_foundry.utils.normalizer.NormalizerPreprocess
+      init_args:
+        normalizer:
+          class_path: leads_foundry.utils.normalizer.IQRWithRolloff
+    taskhead:
+      class_path: leads_foundry.tasks.cnn_segmentation.CNNSegmentationHead
+      init_args:
+        num_features: 768
+        loss_type: "MSELoss"
+        upsample_factor: 8
+        decoder_channels: [256, 128, 64]
+        residual: true
+        dropout: 0.1
+    backbone:
+      class_path: leads_foundry.backbones.vit.ViTBackbone
+      init_args:
+        in_chans: 1
+        img_size: 128
+        patch_size: 8
+        embed_dim: 768
+        depth: 12
+        num_heads: 12
+        num_register_tokens: 8
+        return_nlc: false
+
+data:
+  class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
+  init_args:
+    batch_size: 64 # 12 # From Elise's allen_cahn
+    max_shards: -1 # Set to negative 1 for use all 
+

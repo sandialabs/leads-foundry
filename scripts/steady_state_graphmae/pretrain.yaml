@@ -1,0 +1,57 @@
+# MeshMAE pretraining on the forcing f (masked patch reconstruction).
+# run_sweep.py fills in run names, data size and devices.
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed
+  max_steps: 100000
+  val_check_interval: 1000
+  check_val_every_n_epoch: null
+  limit_val_batches: 50 # 1600 val samples x n_eval_masks; full val is 20k
+  log_every_n_steps: 100
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "steady_state"
+        version: "pretrain_default"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "sqlite:///mlflow.db"
+        experiment_name: "steady_state_graphmae"
+        run_name: "pretrain_default"
+  callbacks:
+    # dirpath unset -> logs/steady_state/<version>/checkpoints
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 10000
+        save_last: true
+        save_top_k: -1
+        filename: "step-{step:07d}"
+    - class_path: main.PlotEveryN
+      init_args:
+        plotter: main.plotRecon
+        every_n_steps: 5000
+    - class_path: lightning.pytorch.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: step
+
+model:
+  class_path: main.LitGridMAE
+  init_args:
+    lr: 0.001
+    weight_decay: 0.05
+    warmup_steps: 1000
+    patch_size: 64 # nodes per patch -> 8x8 blocks, 256 tokens (as the demo ViT's patch_size 8)
+    mask_ratio: 0.5
+    lambda_geom: 1.0
+    n_eval_masks: 4
+
+data:
+  class_path: steady_state_data.SteadyStateDataModule
+  init_args:
+    batch_size: 32
+    num_workers: 8
+    max_shards: -1

@@ -1,0 +1,30 @@
+trainer:
+  accelerator: gpu
+  max_epochs: 40
+  enable_checkpointing: true
+  logger:
+    # Lightning also likes it's own logger
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "allen_cahn"
+        version: "pretrain"
+    # MLFlow
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "allen_cahn"
+        run_name: "pretrain"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        save_on_train_epoch_end: true
+        save_last: true
+        every_n_epochs: 3
+        filename: "epoch-{epoch:03d}"
+
+data:
+  class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
+  init_args:
+    batch_size: 64 # 12 # From Elise's allen_cahn
+    max_shards: -1 # Set to negative 1 for use all 
