@@ -5,6 +5,8 @@ import numpy as np
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.loggers import MLFlowLogger, CSVLogger
 
+from leads_foundry.utils.batch import select
+
 
 class MAEVisualizationCallback(Callback):
     """Visualize MAE reconstruction process during training.
@@ -36,7 +38,9 @@ class MAEVisualizationCallback(Callback):
 
         for dataset_idx, val_dataloader in enumerate(val_dataloaders):
             batch = next(iter(val_dataloader))
-            forcing = batch["forcing"].to(pl_module.device)
+            # Read the same field the model trains on (MAETask.input_key)
+            input_key = getattr(pl_module, "input_key", "forcing")
+            forcing = select(batch, input_key).to(pl_module.device)
 
             # Randomly select samples to visualize
             batch_size = forcing.shape[0]

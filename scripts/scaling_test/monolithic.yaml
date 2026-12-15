@@ -29,6 +29,7 @@ optimizer: # Overwrite default
 model:
   class_path: leads_foundry.tasks.mae_model.MAETask 
   init_args:
+    input_key: 0  # HElasticityData yields (field, displacement) tuples; MAE uses the field
     preprocess_first: true
     preprocess:
       class_path: leads_foundry.tasks.mae_model.MAEPreprocess

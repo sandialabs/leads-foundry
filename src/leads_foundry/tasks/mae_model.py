@@ -9,6 +9,7 @@ from leads_foundry import TaskHead, Tokenizer, Task, TaskPreprocess, Backbone
 from leads_foundry.utils.mae import priority_masking
 from leads_foundry.utils.normalizer import REVin
 from leads_foundry import Normalizer
+from leads_foundry.utils.batch import FieldSpec, select
 
 # TODO: this should probably be refactored into a utils?
 from leads_foundry.tasks.cnn_segmentation import RelativeL2Loss
@@ -167,6 +168,16 @@ from lightning.pytorch.utilities.rank_zero import rank_zero_only
 class MAETask(Task):
     """
     Simple Task for MAE pretraining.
+
+    The task does not assume a batch structure; ``input_key`` is a field spec
+    (see :mod:`leads_foundry.utils.batch`) saying where the input lives in
+    whatever the DataModule yields. MAE is self-supervised, so no target is read
+    from the batch: the head builds its target from the unmasked input patches.
+
+    Args:
+        input_key: Field(s) fed to the model. ``"forcing"`` (default) for the
+            Allen-Cahn style dict batches, ``0`` for ``(input, target)`` tuple
+            batches, ``[[0, 0], [0, 3]]`` to pass several fields as a tuple.
     """
 
     def __init__(
@@ -176,6 +187,7 @@ class MAETask(Task):
         tokenizer: Tokenizer | None = None,
         preprocess: TaskPreprocess | list[TaskPreprocess] | None = None,
         optimizer: Optional[torch.optim.Optimizer] = None,
+        input_key: FieldSpec = "forcing",
         **kwargs,
     ):
         super().__init__(
@@ -186,31 +198,24 @@ class MAETask(Task):
             **kwargs,
         )
         self.optimizer = optimizer  # super().__init__()
+        self.input_key = input_key
 
-    def training_step(self, batch: dict, batch_idx: int):
-        forcing, sol = batch
-
-
-        outputs = self.forward(forcing)
+    def _step_loss(self, batch: Any):
+        outputs = self.forward(select(batch, self.input_key))
 
         total_loss = 0
+        for output, head in zip(outputs, self.taskhead):
+            # No label in MAE: the head's output already carries its own target
+            total_loss += head.loss(output, None)  # type: ignore # TODO: unsure how to make PyLance know that this is correct
+        return total_loss
 
-        for output, head, target in zip(outputs, self.taskhead, sol):
-            total_loss += head.loss(output, sol)  # type: ignore # TODO: unsure how to make PyLance know that this is correct
-
+    def training_step(self, batch: Any, batch_idx: int):
+        total_loss = self._step_loss(batch)
         self.log("train_loss", total_loss, on_step=True, on_epoch=True, sync_dist=True)
         return total_loss
 
-    def validation_step(self, batch: dict, batch_idx: int):
-        forcing, sol = batch
-
-        outputs = self.forward(forcing)
-
-        total_loss = 0
-
-        # Compute loss across all heads, same as training
-        for output, head, target in zip(outputs, self.taskhead, sol):
-            total_loss += head.loss(output, sol)  # type: ignore # TODO: unsure how to make PyLance know that this is correct
+    def validation_step(self, batch: Any, batch_idx: int):
+        total_loss = self._step_loss(batch)
 
         # Log validation loss
         self.log(

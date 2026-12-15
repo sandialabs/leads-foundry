@@ -185,3 +185,56 @@ def test_mae_finetune_one_batch():
     model = _instantiate(cfg["model"])
     _attach_optimizers(model, cfg["optimizer"], cfg.get("lr_scheduler"))
     _smoke_trainer().fit(model, datamodule=FakeACDataModule())
+
+
+# ---------------------------------------------------------------------------
+# Tuple batches (hyperelasticity)
+#
+# HElasticityData yields (field (1,H,W), displacement (2,H,W)) tuples with the
+# default collate, so MAETask must be told where the input is (input_key: 0).
+# Guards against MAETask being hard-wired to one batch structure again.
+# ---------------------------------------------------------------------------
+
+_HYPER = os.path.join(os.path.dirname(__file__), "../scripts/hyperelasticity")
+
+
+class _FakeTupleDataset(Dataset):
+    def __init__(self, n: int = 4, img_size: int = 128):
+        self.items = [
+            (torch.randn(1, img_size, img_size), torch.randn(2, img_size, img_size))
+            for _ in range(n)
+        ]
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, i):
+        return self.items[i]
+
+
+class FakeTupleDataModule(LightningDataModule):
+    def __init__(self, batch_size: int = 2, img_size: int = 128):
+        super().__init__()
+        self.batch_size = batch_size
+        self.img_size = img_size
+
+    def _loader(self):
+        return DataLoader(
+            _FakeTupleDataset(n=self.batch_size * 2, img_size=self.img_size),
+            batch_size=self.batch_size,
+        )
+
+    def train_dataloader(self):
+        return self._loader()
+
+    def val_dataloader(self):
+        return self._loader()
+
+
+def test_mae_pretrain_tuple_batches_one_batch():
+    with open(os.path.join(_HYPER, "mae_pretrain.yaml")) as f:
+        cfg = _make_tiny(yaml.safe_load(f))
+    assert cfg["model"]["init_args"]["input_key"] == 0
+    model = _instantiate(cfg["model"])
+    _attach_optimizers(model, cfg["optimizer"], cfg.get("lr_scheduler"))
+    _smoke_trainer().fit(model, datamodule=FakeTupleDataModule())
