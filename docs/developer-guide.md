@@ -74,5 +74,7 @@ Create a python virtual environment for development using `uv` (recommended)
 ```sh
 uv venv
 source .venv/bin/activate
-uv pip install -e .[test,docs]
+uv pip install -e '.[test,docs]'
 ```
+
+The quotes are required in `zsh` (the default shell on macOS), which otherwise treats the square brackets as a filename pattern and fails with `no matches found`. Verify the install with `which pytest`, which should point inside `.venv/bin/`.

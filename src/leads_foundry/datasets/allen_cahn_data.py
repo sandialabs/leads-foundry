@@ -4,6 +4,7 @@ import webdataset as wds
 from torch.utils.data import DataLoader
 import glob
 from typing import Optional
+import warnings
 
 
 def decode_sample(sample):
@@ -42,6 +43,11 @@ class ACDataModule(LightningDataModule):
         num_workers: int = 16,
         shuffle_buf: int = 10000,
         max_shards: Optional[int] = -1,
+        max_train_samples: Optional[int] = None,  # If we want less than each shard
+        drop_last: Optional[bool] = None,
+        epoch_samples: Optional[
+            int
+        ] = 1000,  # Only used with max_train_samples; see make_loader
     ):
         super().__init__()
         self.dataset_dir = dataset_dir
@@ -49,6 +55,26 @@ class ACDataModule(LightningDataModule):
         self.shuffle_buf = shuffle_buf
         self.max_shards = None if max_shards == -1 else max_shards
         self.num_workers = num_workers
+        self.max_train_samples = max_train_samples
+        self.drop_last = True if drop_last is None else drop_last
+        self.epoch_samples = epoch_samples
+
+        # There's some issues with using max_train_samples in the small limit
+        if self.max_train_samples is not None:
+            assert self.max_train_samples < 1000, ""
+            if self.batch_size > self.max_train_samples and self.drop_last:
+                raise ValueError(
+                    f"batch_size={self.batch_size} > max_train_samples={self.max_train_samples}; "
+                    "with drop_last={self.drop_last} this yields zero batches"
+                )
+            if self.max_train_samples < 1000 and (
+                self.max_shards is None or self.max_shards > 1
+            ):
+                warnings.warn(
+                    "max_train_samples < 1000 with multiple shards: slice is per-worker, "
+                    "so you'll get max_train_samples * num_workers samples. Set max_shards=1.",
+                    stacklevel=2,
+                )
 
     def setup(self, stage=None):
         """
@@ -71,17 +97,31 @@ class ACDataModule(LightningDataModule):
         if self.max_shards is not None and split == "train":
             urls = urls[: self.max_shards]
 
+        dataset = wds.WebDataset(
+            urls,
+            shardshuffle=0,
+            nodesplitter=wds.shardlists.split_by_node,
+            empty_check=False,
+        )
+        if split == "train" and self.max_train_samples is not None:
+            dataset = dataset.slice(self.max_train_samples)  # fixed first-n subset
+
         dataset = (
-            wds.WebDataset(
-                urls,
-                shardshuffle=0,
-                nodesplitter=wds.shardlists.split_by_node,
-                empty_check=False,
-            )  # No shuffle amongst shards
-            .shuffle(self.shuffle_buf if split == "train" else 0)
+            dataset.shuffle(self.shuffle_buf if split == "train" else 0)
             .decode()
             .map(decode_sample)
         )
+        if (
+            split == "train"
+            and self.max_train_samples is not None
+            and self.epoch_samples
+        ):
+            # A tiny subset makes a Lightning epoch only 1-4 steps, and the per-epoch
+            # dataloader restart (worker spawn + reopening the shard on NFS) then costs
+            # more than the step itself (~0.45 s/epoch measured). Cycle through fresh
+            # shuffled passes of the subset until an epoch holds `epoch_samples`
+            # samples, so an epoch is as long as it is for a full shard.
+            dataset = dataset.with_epoch(self.epoch_samples)
 
         # Note that this is an iterative-style dataset; shuffle is done with the WDS!
         num_workers = min(self.num_workers, len(urls))
@@ -90,7 +130,7 @@ class ACDataModule(LightningDataModule):
             batch_size=self.batch_size,
             collate_fn=custom_collate,
             num_workers=num_workers,
-            drop_last=True,
+            drop_last=self.drop_last,
             pin_memory=True,
         )
 

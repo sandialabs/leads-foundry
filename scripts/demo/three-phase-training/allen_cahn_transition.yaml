@@ -32,7 +32,10 @@ trainer:
       init_args:
         reset_global_step: true
         path: "hold"
-        strict: true
+        # Old phase-3 strict full-model load; new phase-2 uses CNNSegmentationHead,
+        # so phase-3-only physics state is initialized fresh.
+        # strict: true
+        strict: false
     - class_path: leads_foundry.callbacks.timing.EpochTimingCallback
     # Anneals physics_weight from 0 -> 1 to transition from data-driven to physics-driven
     - class_path: leads_foundry.callbacks.physics_weight_scheduler.PhysicsLossAnnealer
@@ -65,18 +68,23 @@ model:
       class_path: leads_foundry.utils.normalizer.NormalizerPreprocess
       init_args:
         normalizer:
-          class_path: leads_foundry.utils.normalizer.REVin
+          # Old phase-3 / old phase-2 normalizer:
+          # class_path: leads_foundry.utils.normalizer.REVin
+          class_path: leads_foundry.utils.normalizer.IQRWithRolloff
     taskhead:
       class_path: leads_foundry.tasks.allen_cahn_head.AllenCahnHead
       init_args:
         num_features: 768
-        loss_type: "MSELoss"
+        # Old phase-3 / old phase-2 supervised loss:
+        # loss_type: "MSELoss"
+        loss_type: "rel_l2"
         upsample_factor: 8
         decoder_channels: [256, 128, 64]
         residual: true
         dropout: 0.1
-        normalizer:
-          class_path: leads_foundry.utils.normalizer.REVin
+        # Old phase-3 / old phase-2 output denormalizer:
+        # normalizer:
+        #   class_path: leads_foundry.utils.normalizer.REVin
         use_physics_loss: true
         physics_weight: 0.0
         lam: 0.1
@@ -90,9 +98,12 @@ model:
         depth: 12
         num_heads: 12
         num_register_tokens: 8
+        return_nlc: false
 
 data:
   class_path: leads_foundry.datasets.allen_cahn_data.ACDataModule
   init_args:
-    batch_size: 128
+    # Old phase-3 batch size:
+    # batch_size: 128
+    batch_size: 64
     max_shards: -1

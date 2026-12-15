@@ -1,0 +1,114 @@
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: [2, 3]
+  strategy: ddp
+  max_steps: 50000
+  val_check_interval: 1000
+  check_val_every_n_epoch: null
+  log_every_n_steps: 100
+  enable_checkpointing: true
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "shear_flow"
+        version: "pretrain"   # -> logs/shear_flow/pretrain/checkpoints/last.ckpt (finetune LoadBackbone path)
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "shear_flow"
+        run_name: "pretrain"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 10000
+        save_last: true
+        filename: "step-{step:06d}"
+    - class_path: leads_foundry.callbacks.video_mae_plot.VideoMAEVisualizationCallback
+      init_args:
+        log_every_n_steps: 2000
+        num_samples: 1
+        patch_size: 16
+        t_patch_size: 1
+        channel: 1            # tracer (0=pressure, 1=tracer, 2=vx, 3=vy)
+        channel_name: "tracer"
+        num_frames: 6
+
+lr_scheduler:
+  class_path: torch.optim.lr_scheduler.LinearLR
+  init_args:
+    start_factor: 0.01
+    end_factor: 1.0
+    total_iters: 500      # longer warmup to absorb the higher peak LR
+
+optimizer:
+  class_path: torch.optim.AdamW
+  init_args:
+    # Linear LR scaling: global batch 64 -> 256 (128/GPU x 2 GPUs) = 4x, so 1e-4 -> 4e-4.
+    lr: 0.0004
+    weight_decay: 0.01
+
+model:
+  class_path: leads_foundry.tasks.video_mae.VideoMAETask
+  init_args:
+    preprocess_first: true
+    preprocess:
+      class_path: leads_foundry.tasks.video_mae.VideoMAEPreprocess
+      init_args:
+        patch_size: 16
+        t_patch_size: 1
+        mask_ratio: 0.9
+        mask_type: "uniform"
+        # No patch jittering in pretraining (the MAE loss would otherwise be
+        # computed in rolled space, which is just augmentation, not the
+        # alias-free Walrus correction). Jitter is applied in AR finetuning only.
+        normalizer:
+          class_path: leads_foundry.utils.normalizer.StaticFieldNormalizer
+          init_args:
+            # channel order: [pressure, tracer, vx, vy]  (from stats.yaml)
+            mean: [-1.2310e-09, 2.3845e-03, 2.3845e-03, -1.7308e-07]
+            std: [8.2052e-02, 3.5828e-01, 4.0194e-01, 1.0421e-01]
+    backbone:
+      class_path: leads_foundry.backbones.video_vit.VideoViTBackbone
+      init_args:
+        in_chans: 4
+        img_size: [256, 512]
+        patch_size: 16
+        clip_len: 8
+        t_patch_size: 1
+        embed_dim: 384    # ViT-S
+        depth: 12
+        num_heads: 6
+        num_register_tokens: 0
+    taskhead:
+      - class_path: leads_foundry.tasks.video_mae.VideoMAEHead
+        init_args:
+          num_tokens: 4096  # Tg*Hg*Wg = 8*16*32
+          in_chans: 4
+          patch_size: 16
+          t_patch_size: 1
+          embed_dim: 384    # must match backbone (ViT-S)
+          decoder_dim: 512
+          decoder_depth: 4
+          decoder_heads: 16
+          loss_type: "l2"
+          # Per-patch, per-channel target normalization (MAE arXiv:2111.06377).
+          # Forces the decoder to reconstruct local structure (peaks/troughs)
+          # instead of collapsing to the field mean. The viz callback inverts it
+          # using ground-truth patch stats, so plots stay in normalized space.
+          norm_pix_loss: true
+
+data:
+  class_path: leads_foundry.datasets.shear_flow_data.ShearFlowDataModule
+  init_args:
+    # Local NVMe copy on fast storage (staged from network storage) — random HDF5
+    # reads are ~10-50x faster here, so the GPUs aren't dataloader-starved.
+    data_dir: "data/shear_flow"
+    mode: "clip"
+    batch_size: 128    # per GPU; ~109 GiB reserved (78% of H200), global batch 256 on 2 GPUs
+    clip_len: 8
+    num_train_samples: 10000 # Should we use more?
+    num_val_samples: 1000
+    num_workers: 24    # 224 cores available; keeps 2x H200 fed from local NVMe

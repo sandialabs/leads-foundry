@@ -5,6 +5,8 @@ import numpy as np
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.loggers import MLFlowLogger, CSVLogger
 
+from leads_foundry.utils.batch import select
+
 
 class MAEVisualizationCallback(Callback):
     """Visualize MAE reconstruction process during training.
@@ -36,7 +38,9 @@ class MAEVisualizationCallback(Callback):
 
         for dataset_idx, val_dataloader in enumerate(val_dataloaders):
             batch = next(iter(val_dataloader))
-            forcing = batch["forcing"].to(pl_module.device)
+            # Read the same field the model trains on (MAETask.input_key)
+            input_key = getattr(pl_module, "input_key", "forcing")
+            forcing = select(batch, input_key).to(pl_module.device)
 
             # Randomly select samples to visualize
             batch_size = forcing.shape[0]
@@ -44,6 +48,7 @@ class MAEVisualizationCallback(Callback):
             forcing_subset = forcing[indices]
 
             # Run through model to get reconstructions
+            was_training = pl_module.training
             pl_module.eval()
             with torch.no_grad():
                 # Get preprocessing output with masking info
@@ -57,7 +62,7 @@ class MAEVisualizationCallback(Callback):
                 outputs = pl_module.taskhead[0](latents, **aux_latent)
                 predictions, targets = outputs
 
-            pl_module.train()
+            pl_module.train(was_training)
 
             assert forcing_subset.shape == preprocessed.shape, (
                 "Preprocessing should not effect shape for this simple case"
@@ -155,7 +160,10 @@ class MAEVisualizationCallback(Callback):
 
         # Set masked patches to mean value
         mask_value = image.mean()
-        for idx in idx_decode.cpu().numpy():
+        visible = set(idx_encode.cpu().numpy().tolist())
+        for idx in range(patches_per_side**2):
+            if idx in visible:
+                continue
             row = idx // patches_per_side
             col = idx % patches_per_side
             masked[

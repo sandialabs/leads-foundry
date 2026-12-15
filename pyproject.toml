@@ -13,6 +13,7 @@ dependencies = [
     "omegaconf>=2.3.0",
     "optree>=0.18.0",
     "scikit-learn>=1.8.0",
+    "sympy",
     "timm>=1.0.24",
     "torch",
     "torch-geometric>=2.7.0",
@@ -35,8 +36,8 @@ docs = [
 ]
 
 test = [
-    "pytest>=7.0",
-    "pytest-cov",
+    "pytest>=9.0.2",
+    "pytest-cov>=7.0.0",
 ]
 
 dev = [
@@ -65,6 +66,7 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 xfail_strict = true
+testpaths = ["tests"]
 
 [tool.hatch.metadata]
 allow-direct-references = true

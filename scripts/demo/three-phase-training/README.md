@@ -143,6 +143,27 @@ with predictions
 
 Note that we definitely need harder enforcement of the Dirichlet boundary condition, but I think this is a good pointer on the direction. 
 
+## Dual-norm residual head ("Head A")
+
+An alternative phase-3 loss to the energy: measure the residual $-\Delta u + u^3 - f$
+in the discrete $H^{-s}$ dual norm. The residual is transformed with the DST-I basis
+(which exactly diagonalizes the 5-point Dirichlet Laplacian, so no FD stencil touches
+the network output) and each mode is down-weighted by $1/(\lambda + 1)^s$, cancelling
+the Laplacian's amplification of decoder jitter. Unlike the energy this needs no
+variational structure, so the same head applies to non-self-adjoint PDEs
+(e.g. convection-diffusion). Grid-output analogue of the Deep Fourier Residual method
+([arXiv:2210.14129](https://arxiv.org/abs/2210.14129)).
+
+- Head: `leads_foundry.tasks.allen_cahn_head.DualNormAllenCahnHead` (knobs: `dual_s`,
+  `dual_mass`; `dual_s=1` is $H^{-1}$, `dual_s=2` flattens the jitter response)
+- Config: `allen_cahn_dualnorm.yaml` (identical recipe to `allen_cahn_physics.yaml`,
+  only the loss differs)
+- Driver: `run_dualnorm.py` — reuses the existing phase-1/2 checkpoints; arms
+  `ft_dualnorm` / `ft_dualnorm_nofinetune_*` / `ft_dualnorm_nopretrain_*` mirror the
+  `ft_physics*` energy runs for direct comparison
+- Val metrics: `val_dual_loss_pred` vs `val_dual_loss_true` (the latter is the
+  discretization baseline on the grid)
+
 ## Appendix: coding changes 
 The main change here is the use of the change of heads; we use `allen_cahn_head.py` which simply replaces the old head. 
 

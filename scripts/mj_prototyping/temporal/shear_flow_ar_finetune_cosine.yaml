@@ -1,0 +1,102 @@
+# AR finetune, take 2 (2026-07-13): from-scratch rerun of shear_flow_ar_finetune.yaml
+# with 100k steps (was 20k) and cosine LR decay. Run name is set explicitly in both
+# loggers so checkpoints land in logs/shear_flow_ar/finetune_cosine/ (take 1, without
+# the schedule, is logs/shear_flow_ar/version_0/).
+seed_everything: 42
+
+trainer:
+  accelerator: gpu
+  devices: [1, 2, 3, 7]
+  strategy: ddp
+  max_steps: 100000
+  val_check_interval: 1000
+  check_val_every_n_epoch: null
+  log_every_n_steps: 100
+  enable_checkpointing: true
+  logger:
+    - class_path: lightning.pytorch.loggers.CSVLogger
+      init_args:
+        save_dir: "./logs"
+        name: "shear_flow_ar"
+        version: "finetune_cosine"
+    - class_path: lightning.pytorch.loggers.MLFlowLogger
+      init_args:
+        tracking_uri: "./mlruns"
+        experiment_name: "shear_flow_ar"
+        run_name: "finetune_cosine"
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 5000
+        save_last: true
+        filename: "step-{step:06d}"
+    # Load the pretrained VideoMAE encoder. Update <path> to your pretrain run.
+    # strict: false lets old checkpoints (pre-num_classes=0 fix) load cleanly.
+    - class_path: leads_foundry.callbacks.LoadBackbone
+      init_args:
+        path: "logs/shear_flow/pretrain/checkpoints/last.ckpt"
+        strict: false
+    # Plot a val sample (last context frame / true / prediction / |error|) + rel-L2.
+    - class_path: leads_foundry.callbacks.video_ar_plot.VideoARVisualizationCallback
+      init_args:
+        log_every_n_steps: 1000
+        num_samples: 1
+        channel: 1            # tracer (0=pressure, 1=tracer, 2=vx, 3=vy)
+        channel_name: "tracer"
+
+optimizer:
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.00005
+    weight_decay: 0.01
+
+# LightningCLI's auto configure_optimizers steps the scheduler per EPOCH, so T_max
+# is in epochs: 100k steps / 312 steps-per-epoch (10000 samples / batch 8 / 4 GPUs)
+# ~= 321 epochs. Decays 5e-5 -> eta_min over the full run.
+lr_scheduler:
+  class_path: torch.optim.lr_scheduler.CosineAnnealingLR
+  init_args:
+    T_max: 321
+    eta_min: 1.0e-06
+
+model:
+  class_path: leads_foundry.tasks.video_ar.VideoARTask
+  init_args:
+    jitter: true
+    normalizer:
+      class_path: leads_foundry.utils.normalizer.StaticFieldNormalizer
+      init_args:
+        # channel order: [pressure, tracer, vx, vy]  (from stats.yaml)
+        mean: [-1.2310e-09, 2.3845e-03, 2.3845e-03, -1.7308e-07]
+        std: [8.2052e-02, 3.5828e-01, 4.0194e-01, 1.0421e-01]
+    backbone:
+      class_path: leads_foundry.backbones.video_vit.VideoViTBackbone
+      init_args:
+        in_chans: 4
+        img_size: [256, 512]
+        patch_size: 16
+        clip_len: 8        # = context_len; matches pretrain geometry so the
+        t_patch_size: 1    # pretrained pos_embed loads cleanly via LoadBackbone
+        embed_dim: 384    # ViT-S
+        depth: 12
+        num_heads: 6
+        num_register_tokens: 0
+    taskhead:
+      - class_path: leads_foundry.tasks.video_ar.VideoARHead
+        init_args:
+          in_chans: 4
+          patch_size: 16
+          embed_dim: 384    # must match backbone (ViT-S)
+          loss_type: "rel_l2"   # relative L2 (per-sample); matches The Well's VRMSE eval
+
+data:
+  class_path: leads_foundry.datasets.shear_flow_data.ShearFlowDataModule
+  init_args:
+    # Local NVMe copy on fast storage (staged from network storage) for fast reads.
+    data_dir: "data/shear_flow"
+    mode: "ar"
+    batch_size: 8
+    context_len: 8
+    num_train_samples: 10000
+    num_val_samples: 1000
+    num_workers: 24

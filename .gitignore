@@ -250,3 +250,4 @@ __marimo__/
 .streamlit/secrets.toml
 
 .image_hash
+scripts/mj_prototyping/temporal/rollout_finetune_cosine.gif

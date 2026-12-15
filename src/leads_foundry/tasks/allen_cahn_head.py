@@ -167,6 +167,19 @@ class AllenCahnHead(CNNSegmentationHead):
             "energy_true": self._energy(target, forcing),
         }
 
+    def _bc_loss(self, output: torch.Tensor) -> torch.Tensor:
+        """Boundary loss: u should be 0 on all edges (Dirichlet BC)."""
+        top = output[:, :, 0, :]
+        bottom = output[:, :, -1, :]
+        left = output[:, :, :, 0]
+        right = output[:, :, :, -1]
+        return (
+            top.pow(2).mean()
+            + bottom.pow(2).mean()
+            + left.pow(2).mean()
+            + right.pow(2).mean()
+        )
+
     def loss(
         self, output: torch.Tensor, target: torch.Tensor, **kwargs
     ) -> torch.Tensor:
@@ -183,18 +196,7 @@ class AllenCahnHead(CNNSegmentationHead):
         In standard mode: delegates to CNNSegmentationHead.loss (L1 or MSE).
         """
         forcing = kwargs["forcing"]
-
-        # Boundary loss: u should be 0 on all edges (Dirichlet BC)
-        top = output[:, :, 0, :]
-        bottom = output[:, :, -1, :]
-        left = output[:, :, :, 0]
-        right = output[:, :, :, -1]
-        bc_loss = (
-            top.pow(2).mean()
-            + bottom.pow(2).mean()
-            + left.pow(2).mean()
-            + right.pow(2).mean()
-        )
+        bc_loss = self._bc_loss(output)
 
         physics_loss = self._energy(output, forcing) + self.boundary_weights * bc_loss
 
@@ -203,3 +205,130 @@ class AllenCahnHead(CNNSegmentationHead):
         return self.physics_weight * physics_loss + (
             1 - self.physics_weight
         ) * super().loss(output, target, **kwargs)
+
+
+class DualNormAllenCahnHead(AllenCahnHead):
+    """AllenCahnHead whose physics loss is the PDE residual in a dual (H^{-s}) norm.
+
+    Minimizes  L(u) = h^2 * sum_jk r_hat_jk^2 / (lam_jk + dual_mass)^dual_s,
+    where r_hat is the 2D DST-I of r = -lap_h(u) + u^3 - f. The sine basis
+    exactly diagonalizes the 5-point Dirichlet Laplacian (r_hat = lam2d * u_hat
+    + DST(u^3 - f)), so no FD stencil touches the network output, and the
+    1/(lam + mass)^s weight cancels the Laplacian's amplification of decoder
+    jitter (dual_s=1 -> discrete H^{-1} norm; dual_s=2 -> flat jitter response).
+
+    Grid-output analogue of the Deep Fourier Residual method
+    (https://arxiv.org/abs/2210.14129); same dual norm as weak adversarial
+    networks (https://arxiv.org/abs/1907.08272) but without a test network.
+
+    Assumes homogeneous Dirichlet values (enforced by the inherited boundary
+    penalty). DST buffers are persistent=False so phase-2 AllenCahnHead
+    checkpoints load with LoadModel(strict=True).
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        num_output_classes: int = 1,
+        upsample_factor: int = 8,
+        decoder_channels: list[int] | None = None,
+        residual: bool = True,
+        dropout: float = 0.1,
+        loss_type: str = "l1",
+        normalizer: Normalizer | None = None,
+        # Physics coefs
+        use_physics_loss: bool = False,
+        physics_weight: float = 0.0,
+        lam: float = 0.1,
+        domain_length: float = 2 * math.pi,
+        grid_size: int = 128,
+        boundary_weight: float = 100,
+        # Dual-norm knobs
+        dual_s: float = 1.0,
+        dual_mass: float = 1.0,
+    ):
+        """
+        Args (new; the rest match AllenCahnHead):
+            dual_s: Exponent of the dual-norm weight (lam + dual_mass)^{-dual_s}.
+                1.0 = discrete H^{-1} norm, 2.0 = flat jitter response.
+            dual_mass: Mass shift in the weight; keeps the lowest modes O(1).
+        """
+        super().__init__(
+            num_features=num_features,
+            num_output_classes=num_output_classes,
+            upsample_factor=upsample_factor,
+            decoder_channels=decoder_channels,
+            residual=residual,
+            dropout=dropout,
+            loss_type=loss_type,
+            normalizer=normalizer,
+            use_physics_loss=use_physics_loss,
+            physics_weight=physics_weight,
+            lam=lam,
+            domain_length=domain_length,
+            grid_size=grid_size,
+            boundary_weight=boundary_weight,
+        )
+        self.dual_s = dual_s
+        self.dual_mass = dual_mass
+
+        M = grid_size - 2  # interior points per dimension
+        h = domain_length / (grid_size - 1)
+        self._h2 = h * h
+
+        j = torch.arange(1, M + 1, dtype=torch.float64)
+        # DST-I synthesis matrix: symmetric and orthogonal (S == S.T == S^-1).
+        dst = math.sqrt(2.0 / (M + 1)) * torch.sin(
+            math.pi * j[:, None] * j[None, :] / (M + 1)
+        )
+        # Eigenvalues of the 1D 5-point Dirichlet Laplacian (positive).
+        lam1d = (4.0 / h**2) * torch.sin(math.pi * j / (2 * (M + 1))) ** 2
+        lam2d = lam1d[:, None] + lam1d[None, :]
+        # persistent=False: keeps these out of state_dict so strict checkpoint
+        # loads from plain AllenCahnHead runs succeed.
+        self.register_buffer("dst", dst.float(), persistent=False)
+        self.register_buffer("lam2d", lam2d.float(), persistent=False)
+
+    def _dual_norm(self, u: torch.Tensor, forcing: torch.Tensor) -> torch.Tensor:
+        """Discrete H^{-dual_s} norm of the residual -lap_h(u) + u^3 - f."""
+        ui = u[:, :, 1:-1, 1:-1]
+        w = ui.pow(3) - forcing[:, :, 1:-1, 1:-1]
+        u_hat = self.dst @ ui @ self.dst
+        w_hat = self.dst @ w @ self.dst
+        r_hat = self.lam2d * u_hat + w_hat
+        weight = (self.lam2d + self.dual_mass).pow(-self.dual_s)
+        return (self._h2 * weight * r_hat.pow(2)).sum(dim=(-2, -1)).mean()
+
+    def compute_physics_metrics(
+        self,
+        output: torch.Tensor,
+        target: torch.Tensor,
+        forcing: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        """Parent metrics plus the dual-norm residual of prediction and truth
+        (dual_loss_true = discretization baseline on this grid)."""
+        metrics = super().compute_physics_metrics(output, target, forcing)
+        metrics["dual_loss_pred"] = self._dual_norm(output, forcing)
+        metrics["dual_loss_true"] = self._dual_norm(target, forcing)
+        return metrics
+
+    def loss(
+        self, output: torch.Tensor, target: torch.Tensor, **kwargs
+    ) -> torch.Tensor:
+        """
+        Physics mode:  ||r||^2_{H^{-s}} + boundary_weight * bc_loss. Needs no
+                       variational structure (works for non-self-adjoint PDEs).
+        Standard mode: delegates to CNNSegmentationHead.loss (L1 or MSE).
+        """
+        forcing = kwargs["forcing"]
+        bc_loss = self._bc_loss(output)
+
+        physics_loss = (
+            self._dual_norm(output, forcing) + self.boundary_weights * bc_loss
+        )
+
+        assert self.physics_weight <= 1.0, "Weight should not be greater than 1"
+        assert self.physics_weight >= 0.0, "Weight should be greater than 0"
+        return self.physics_weight * physics_loss + (
+            1 - self.physics_weight
+        ) * CNNSegmentationHead.loss(self, output, target, **kwargs)
