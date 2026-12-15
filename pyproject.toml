@@ -66,6 +66,7 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 xfail_strict = true
+testpaths = ["tests"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
